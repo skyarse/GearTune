@@ -4,6 +4,7 @@
 #include "core/hid_transport.hpp"
 
 #include <memory>
+#include <stop_token>
 #include <vector>
 
 namespace geartune::compx {
@@ -12,6 +13,7 @@ struct DriverOptions {
     int inter_packet_delay_ms = 10;
     int reply_timeout_ms = 600;
     int max_retries = 3;
+    std::stop_token stop_token{};
 };
 
 class CompxDriver final : public DeviceDriver {

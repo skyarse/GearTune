@@ -7,5 +7,5 @@ Comment[ru]=Настройка беспроводных мышей и периф
 Exec=geartune
 Icon=io.github.skyarse.GearTune
 Terminal=false
-Categories=Utility;HardwareSettings;Settings;
+Categories=Settings;HardwareSettings;
 Keywords=mouse;dpi;polling;zaopin;wireless;peripheral;

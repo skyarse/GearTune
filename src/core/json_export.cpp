@@ -117,9 +117,10 @@ std::string sensor_mode_code_name(int mode_code) {
 std::string snapshots_to_diagnostic_json(const std::vector<DeviceSnapshot>& snapshots) {
     std::ostringstream out;
     out << "{\n";
-    out << "  \"schema_version\": 1,\n";
+    out << "  \"schema_version\": 2,\n";
     out << "  \"app\": \"GearTune\",\n";
     out << "  \"mode\": \"read_only_probe\",\n";
+    out << "  \"backup_complete\": " << (has_complete_backup(snapshots) ? "true" : "false") << ",\n";
     out << "  \"devices\": [\n";
 
     for (size_t i = 0; i < snapshots.size(); ++i) {
@@ -173,10 +174,16 @@ std::string snapshots_to_diagnostic_json(const std::vector<DeviceSnapshot>& snap
         for (size_t s = 0; s < d.settings.dpi_stages.size(); ++s) {
             const auto& st = d.settings.dpi_stages[s];
             out << "          {\"index\": " << st.index
-                << ", \"x_dpi\": " << st.x_dpi
-                << ", \"y_dpi\": " << st.y_dpi
-                << ", \"rgb\": [" << static_cast<int>(st.r) << ", " << static_cast<int>(st.g) << ", " << static_cast<int>(st.b) << "]"
-                << ", \"dpi_checksum_ok\": " << (st.dpi_checksum_ok ? "true" : "false")
+                << ", \"x_dpi\": " << (st.has_dpi() ? std::to_string(st.x_dpi) : "null")
+                << ", \"y_dpi\": " << (st.has_dpi() ? std::to_string(st.y_dpi) : "null")
+                << ", \"rgb\": ";
+            if (st.color_checksum_ok) {
+                out << "[" << static_cast<int>(st.r) << ", " << static_cast<int>(st.g)
+                    << ", " << static_cast<int>(st.b) << "]";
+            } else {
+                out << "null";
+            }
+            out << ", \"dpi_checksum_ok\": " << (st.dpi_checksum_ok ? "true" : "false")
                 << ", \"color_checksum_ok\": " << (st.color_checksum_ok ? "true" : "false")
                 << "}" << (s + 1 < d.settings.dpi_stages.size() ? "," : "") << "\n";
         }
@@ -189,7 +196,8 @@ std::string snapshots_to_diagnostic_json(const std::vector<DeviceSnapshot>& snap
                 << ", \"param1\": " << static_cast<int>(btn.param1)
                 << ", \"param2\": " << static_cast<int>(btn.param2)
                 << ", \"checksum_ok\": " << (btn.checksum_ok ? "true" : "false")
-                << ", \"action\": " << escape_json(btn.action_code)
+                << ", \"action\": " << (btn.checksum_ok && !btn.action_code.empty()
+                                            ? escape_json(btn.action_code) : "null")
                 << "}" << (b + 1 < d.settings.buttons.size() ? "," : "") << "\n";
         }
         out << "        ],\n";

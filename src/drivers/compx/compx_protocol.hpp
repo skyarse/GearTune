@@ -16,7 +16,7 @@ constexpr uint16_t kUsage = 0x0002;
 constexpr uint8_t kReportId = 0x08;
 constexpr size_t kPacketSize = 17;
 constexpr uint8_t kChecksumTarget = 0x55;
-constexpr size_t kCoreFlashBytes = 0x00C0; // 192 bytes: 0x0000..0x00BF
+constexpr size_t kCoreFlashBytes = MouseSettingsSnapshot::core_flash_bytes;
 
 // Known CompX / Zaopin commands.
 constexpr uint8_t kCmdHandshake = 0x01;
@@ -59,11 +59,11 @@ bool is_command_forbidden(uint8_t cmd);
 bool is_command_readonly(uint8_t cmd);
 
 uint8_t compute_packet_checksum(const Packet& packet);
-bool validate_reply_packet(const std::vector<uint8_t>& raw, uint8_t expected_cmd);
+bool validate_reply_packet(const std::vector<uint8_t>& raw, const Packet& request);
 
 // Builds a framed 17-byte CompX request packet.
 // Returns std::nullopt if the command is forbidden, exceeds payload length (10),
-// or violates read-only mode.
+// or violates read-only mode or the allowed flash ranges.
 std::optional<Packet> build_request_packet(uint8_t cmd,
                                            uint16_t addr,
                                            const std::vector<uint8_t>& data,
@@ -77,9 +77,8 @@ std::optional<Packet> build_write_flash_packet(uint16_t addr,
 bool verify_write_echo(const Packet& sent, const std::vector<uint8_t>& received);
 
 std::optional<ModelCatalogEntry> lookup_zaopin_model(uint8_t cid, uint8_t mid);
-bool is_zaopin_z2_max(uint16_t product_id, uint8_t cid, uint8_t mid);
 ConnectionMode decode_connection_mode(uint8_t device_type_code);
-std::string format_firmware_version(uint8_t hi, uint8_t lo);
+std::string format_firmware_version(uint8_t hi, uint8_t lo, int base);
 
 bool verify_group_checksum(const uint8_t* bytes, size_t len);
 std::array<uint8_t, 2> encode_checked_pair(uint8_t value);

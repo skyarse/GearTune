@@ -1,7 +1,4 @@
-#include "core/device.hpp"
-#include "core/hid_transport.hpp"
-#include "core/json_export.hpp"
-#include "drivers/compx/compx_driver.hpp"
+#include "cli/probe.hpp"
 #include "gui/app_controller.hpp"
 
 #include <QGuiApplication>
@@ -9,8 +6,8 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QTimer>
 #include <QUrl>
-#include <fstream>
 #include <iostream>
 #include <string>
 
@@ -18,45 +15,8 @@
 #define GEARTUNE_VERSION "0.1.0"
 #endif
 
-namespace {
-
-int run_cli_probe(int argc, char** argv) {
-    bool json_only = false;
-    std::string out_file;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--json") {
-            json_only = true;
-        } else if (arg == "--out" && i + 1 < argc) {
-            out_file = argv[++i];
-        }
-    }
-
-    geartune::DeviceManager manager;
-    manager.register_driver(std::make_unique<geartune::compx::CompxDriver>(
-        geartune::create_linux_hidraw_transport()));
-
-    const auto snapshots = manager.probe_all_readonly();
-    const std::string json = geartune::snapshots_to_diagnostic_json(snapshots);
-
-    if (!out_file.empty()) {
-        std::ofstream f(out_file);
-        if (!f.is_open()) {
-            std::cerr << "Error: cannot write to " << out_file << "\n";
-            return 1;
-        }
-        f << json;
-    }
-
-    if (json_only || out_file.empty()) {
-        std::cout << json;
-    }
-    return 0;
-}
-
-} // namespace
-
 int main(int argc, char** argv) {
+    const bool check_ui = argc == 2 && std::string(argv[1]) == "--check-ui";
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--version") {
@@ -64,7 +24,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (arg == "--probe") {
-            return run_cli_probe(argc, argv);
+            return geartune::run_probe(argc, argv, true);
         }
     }
 
@@ -90,6 +50,11 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    controller.refreshDevices();
+    if (check_ui) {
+        // Allow Kirigami to finish creating deferred items without probing hardware.
+        QTimer::singleShot(500, &app, &QCoreApplication::quit);
+    } else {
+        controller.refreshDevices();
+    }
     return app.exec();
 }

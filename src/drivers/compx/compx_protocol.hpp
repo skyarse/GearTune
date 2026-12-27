@@ -52,6 +52,7 @@ struct ModelCatalogEntry {
     const char* name;
     const char* sensor;
     bool supports_paw3950_dpi;
+    bool exact_model_verified = true;
 };
 
 bool is_known_zaopin_pid(uint16_t product_id);

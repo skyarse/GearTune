@@ -16,6 +16,8 @@ constexpr ModelCatalogEntry kZaopinModels[] = {
     {7, 6, "ZAOPIN Z2 Mini Max", "PAW3950", true},
     {7, 9, "ZAOPIN Z11", "PAW3311", false},
     {7, 11, "ZAOPIN Z2", "PAW3395", true},
+    // NOTE: controlhub.top/zaopin/cfg.json confirms the sensor but omits the model name.
+    {7, 14, "ZAOPIN (MID 14)", "PAW3950", true, false},
 };
 
 bool is_safe_flash_write_range(uint16_t addr, size_t len) {

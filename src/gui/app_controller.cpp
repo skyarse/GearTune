@@ -70,7 +70,8 @@ bool AppController::deviceOnline() const {
 
 QString AppController::warningKey() const {
     for (const char* warning : {"driver_deactivation_unconfirmed", "driver_activation_unconfirmed",
-                                "flash_read_unavailable", "paw3311_dpi_unavailable"}) {
+                                "flash_read_unavailable", "paw3311_dpi_unavailable",
+                                "exact_model_unconfirmed"}) {
         for (const auto& device : snapshots_) {
             if (std::ranges::find(device.warnings, warning) != device.warnings.end()) {
                 return QStringLiteral("warning.") + QString::fromLatin1(warning);

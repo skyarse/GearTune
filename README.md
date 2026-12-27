@@ -5,6 +5,7 @@ Native Linux configurator for wireless gaming mice and peripherals built with C+
 ## Current Status (Stage 1 — Read-Only Hardware Verification)
 
 - **Supported first target:** ZAOPIN Z2 Max (CompX / Nordic nRF52840 / PixArt PAW3950, over 2.4 GHz receiver `3554:f517` or USB-C cable).
+- **ZAOPIN diagnostics for CID 7, MID 14:** [Zaopin's device catalog](https://controlhub.top/zaopin/cfg.json) identifies the PAW3950 sensor. GearTune can read available settings and save a diagnostic report. Until the exact model is confirmed, it skips temporary driver activation and keeps `backup_complete` false.
 - **Safe read-only readout:** identifies the mouse (`CID`/`MID`), connection mode, battery level, voltage, firmware versions, polling rate, DPI stages and colors, LOD, debounce time, Motion Sync, Ripple Control, Angle Snapping, sensor mode, sleep timer, peak performance timeout, LED settings, and button assignments without writing to flash memory.
 - **Diagnostic export:** JSON schema 2 includes `backup_complete`, the raw settings bytes and checksum results. A complete snapshot requires an identified, online mouse and a verified 192-byte settings block (`0x0000..0x00BF`) for every listed device. Macro and shortcut contents are outside that block. Unavailable DPI values, colors and button actions are `null`.
 - **Permanent radio safety guards:** firmware flashing (`0x0D`), receiver pairing (`0x05`/`0x06`), factory reset (`0x09`), USB identity changes (`0x0B`/`0x0C`), and test modes (`0x11`) are blocked at the protocol layer.

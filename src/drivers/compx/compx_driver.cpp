@@ -215,7 +215,7 @@ DeviceSnapshot CompxDriver::probe_node_readonly(const HidDeviceNode& node) const
     }
     snap.identity.model_name = known->name;
     snap.identity.sensor_name = known->sensor;
-    snap.identity.exact_model_verified = true;
+    snap.identity.exact_model_verified = known->exact_model_verified;
 
     auto query = [&](uint8_t command) {
         const auto request = build_request_packet(command, 0, {});
@@ -245,6 +245,9 @@ DeviceSnapshot CompxDriver::probe_node_readonly(const HidDeviceNode& node) const
 
     snap.link_state = LinkState::Online;
     snap.status_detail = "ok";
+    if (!known->exact_model_verified) {
+        snap.warnings.push_back("exact_model_unconfirmed");
+    }
 
     // 3. Battery (0x04).
     if (auto bat = query(kCmdBattery); bat && (*bat)[5] >= 2 && (*bat)[6] <= 100) {
@@ -281,7 +284,7 @@ DeviceSnapshot CompxDriver::probe_node_readonly(const HidDeviceNode& node) const
 
     // 5. Read-only core flash memory [0x0000..0x00BF].
     auto flash = read_core_flash_block(*session, options_, error);
-    if (flash.empty() && error.empty() && !options_.stop_token.stop_requested()) {
+    if (known->exact_model_verified && flash.empty() && error.empty() && !options_.stop_token.stop_requested()) {
         // Per hrtz protocol docs, some CompX mice require PC driver active (0x02=[1])
         // during readback and reset (0x02=[0]) immediately after.
         const auto on = build_request_packet(kCmdPcDriverStatus, 0, {1});

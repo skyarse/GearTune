@@ -117,6 +117,8 @@ public:
     mutable std::vector<uint8_t> recorded_commands;
     mutable std::vector<uint8_t> driver_status;
     mutable int reads = 0;
+    uint8_t cid = 7;
+    uint8_t mid = 5;
     uint8_t fail_write_on = 0;
     uint8_t fail_read_on = 0;
     std::function<void(std::deque<Packet>&)> filter;
@@ -159,8 +161,8 @@ public:
         switch (report[1]) {
         case kCmdHandshake:
             reply[5] = 8;
-            reply[10] = 7; // CID Zaopin
-            reply[11] = 5; // MID Z2 Max
+            reply[10] = device_.cid;
+            reply[11] = device_.mid;
             reply[12] = 5; // 8K dongle
             break;
         case kCmdMouseOnline:
@@ -341,8 +343,9 @@ void test_paw3950_dpi_and_polling() {
     }
 }
 
-void test_full_mock_readonly_probe_and_json() {
+void test_full_mock_readonly_probe_and_json(uint8_t mid, const std::string& model, bool verified) {
     auto transport = make_mouse();
+    transport->mid = mid;
 
     // Add both the standard mouse node (must be ignored) and the vendor config node (must be probed).
     HidDeviceNode std_mouse;
@@ -372,11 +375,13 @@ void test_full_mock_readonly_probe_and_json() {
 
     const auto& d = snaps[0];
     assert(d.link_state == LinkState::Online);
-    assert(d.complete());
+    assert(d.complete() == verified);
     assert(d.read_only_enforced);
-    assert(d.identity.model_name == "ZAOPIN Z2 Max");
+    assert(d.identity.cid == 7 && d.identity.mid == mid);
+    assert(d.identity.device_type_code == 5);
+    assert(d.identity.model_name == model);
     assert(d.identity.sensor_name == "PAW3950");
-    assert(d.identity.exact_model_verified);
+    assert(d.identity.exact_model_verified == verified);
     assert(d.identity.connection_mode == ConnectionMode::Wireless8K);
     assert(d.identity.mouse_firmware == "2.17");
     assert(d.identity.receiver_firmware == "1.04");
@@ -401,6 +406,7 @@ void test_full_mock_readonly_probe_and_json() {
     assert(d.settings.peak_timeout_sec == 120);
     assert(d.settings.sensor_mode_code == 1);
     assert(d.settings.long_range_mode == true);
+    assert(d.settings.raw_config_flash == transport->flash);
     assert(d.settings.invalid_field_checksums == 0);
     assert(d.settings.buttons.size() == 6);
     assert(d.settings.buttons[5].action_code == "dpi_cycle");
@@ -413,7 +419,15 @@ void test_full_mock_readonly_probe_and_json() {
     }
 
     const std::string json = snapshots_to_diagnostic_json(snaps);
-    assert(json.find("\"ZAOPIN Z2 Max\"") != std::string::npos);
+    assert(json.find("\"mid\": " + std::to_string(mid) + ",") != std::string::npos);
+    if (verified) {
+        assert(json.find("\"backup_complete\": true") != std::string::npos);
+    } else {
+        assert(json.find("\"backup_complete\": false") != std::string::npos);
+        assert(json.find("\"exact_model_verified\": false") != std::string::npos);
+        assert(json.find("\"exact_model_unconfirmed\"") != std::string::npos);
+    }
+    assert(json.find("\"" + model + "\"") != std::string::npos);
     assert(json.find("\"polling_rate_hz\": 8000") != std::string::npos);
     assert(json.find("\"sleep_timer_sec\": 60") != std::string::npos);
 }
@@ -448,19 +462,20 @@ void test_flash_reply_matching() {
 }
 
 void test_identity_and_connection() {
-    auto mouse = make_mouse();
-    mouse->filter = [](auto& inbox) {
-        if (inbox.back()[1] == kCmdHandshake) {
-            inbox.back()[10] = 2;
-            inbox.back()[11] = 76;
-        }
+    auto check_unknown = [](uint8_t cid, uint8_t mid) {
+        auto mouse = make_mouse();
+        mouse->cid = cid;
+        mouse->mid = mid;
+        const auto unknown = probe(mouse);
+        assert(unknown.link_state == LinkState::ProtocolMismatch);
+        assert(!unknown.identity.exact_model_verified);
+        assert(mouse->recorded_commands == std::vector<uint8_t>{kCmdHandshake});
     };
-    const auto unknown = probe(mouse);
-    assert(unknown.link_state == LinkState::ProtocolMismatch);
-    assert(!unknown.identity.exact_model_verified);
-    assert(mouse->recorded_commands == std::vector<uint8_t>{kCmdHandshake});
+    check_unknown(2, 76);
+    check_unknown(2, 14);
+    check_unknown(7, 76);
 
-    mouse = make_mouse();
+    auto mouse = make_mouse();
     mouse->filter = [](auto& inbox) {
         if (inbox.back()[1] == kCmdMouseOnline) inbox.back()[6] = 0;
     };
@@ -542,6 +557,16 @@ void test_transport_errors_and_cancellation() {
 }
 
 void test_temporary_driver_status() {
+    auto unconfirmed = make_mouse();
+    unconfirmed->mid = 14;
+    unconfirmed->filter = [](auto& inbox) {
+        if (inbox.back()[1] == kCmdReadFlash) inbox.clear();
+    };
+    const auto partial = probe(unconfirmed);
+    assert(partial.status_detail == "flash_read_unavailable");
+    assert(partial.battery.percent == 84 && !partial.complete());
+    assert(unconfirmed->driver_status.empty());
+
     enum Scenario { success, lost_on, lost_off, no_flash, cancel };
     for (const auto scenario : {success, lost_on, lost_off, no_flash, cancel}) {
         auto mouse = make_mouse();
@@ -600,7 +625,8 @@ int main() {
     test_hid_descriptor_parser();
     test_safety_guards_and_checksums();
     test_paw3950_dpi_and_polling();
-    test_full_mock_readonly_probe_and_json();
+    test_full_mock_readonly_probe_and_json(5, "ZAOPIN Z2 Max", true);
+    test_full_mock_readonly_probe_and_json(14, "ZAOPIN (MID 14)", false);
     test_flash_reply_matching();
     test_identity_and_connection();
     test_unavailable_fields();

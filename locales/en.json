@@ -35,6 +35,7 @@
   "status.rule_unavailable": "Could not locate the USB access rule on the host.",
   "status.copied": "Command copied to clipboard.",
   "warning.incomplete": "Some devices or settings could not be verified. Only a diagnostic report is available.",
+  "warning.exact_model_unconfirmed": "Sensor detected. Until the exact mouse model is confirmed, settings can only be saved in a diagnostic report.",
   "warning.flash_read_unavailable": "Could not read the onboard settings. Reconnect the device and click Refresh.",
   "warning.paw3311_dpi_unavailable": "DPI values for the PAW3311 sensor are unavailable.",
   "warning.driver_activation_unconfirmed": "The device did not confirm entering temporary driver mode. Settings may be incomplete.",

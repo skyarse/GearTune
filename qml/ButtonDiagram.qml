@@ -8,7 +8,7 @@ Item {
     required property string underside
     required property color ink
     required property int highlighted
-    signal hoverChanged(int slot, bool active)
+    signal hoverChanged(Item source, bool active)
 
     implicitHeight: textSize * 20.5
     readonly property bool hasBottom: buttons.some(button => button.index === 5)
@@ -23,7 +23,7 @@ Item {
         scale: diagram.highlighted === slot ? 1.16 : 1
         border.color: "white"
         border.width: 2
-        HoverHandler { onHoveredChanged: diagram.hoverChanged(pin.slot, hovered) }
+        HoverHandler { onHoveredChanged: diagram.hoverChanged(pin, hovered) }
         Text {
             anchors.centerIn: parent
             text: pin.slot + 1

@@ -790,11 +790,12 @@ Controls.ApplicationWindow {
                     columns: pages.split ? 2 : 1
                     columnSpacing: root.gap
                     rowSpacing: root.gap
-                    property int hoveredSlot: -1
-                    function updateHover(slot, active) {
-                        // Qt can deliver the previous marker's leave after the new enter.
-                        if (active) hoveredSlot = slot
-                        else if (hoveredSlot === slot) hoveredSlot = -1
+                    property var hoveredButton: null
+                    readonly property int hoveredSlot: hoveredButton ? hoveredButton.slot : -1
+                    function updateHover(source, active) {
+                        // A marker and its row share a slot. Their enter/leave events can arrive out of order.
+                        if (active) hoveredButton = source
+                        else if (hoveredButton === source) hoveredButton = null
                     }
                     Panel {
                         visible: root.controller.buttons.length > 0
@@ -808,7 +809,7 @@ Controls.ApplicationWindow {
                             ink: root.muted
                             underside: root.t("value.underside")
                             highlighted: buttonGrid.hoveredSlot
-                            onHoverChanged: (slot, active) => buttonGrid.updateHover(slot, active)
+                            onHoverChanged: (source, active) => buttonGrid.updateHover(source, active)
                         }
                     }
                     Panel {
@@ -819,11 +820,12 @@ Controls.ApplicationWindow {
                             delegate: Detail {
                                 id: buttonRow
                                 required property var modelData
-                                number: modelData.index + 1
-                                highlight: buttonGrid.hoveredSlot === modelData.index
-                                label: root.t("btn.slot_" + modelData.index)
+                                readonly property int slot: modelData.index
+                                number: slot + 1
+                                highlight: buttonGrid.hoveredSlot === slot
+                                label: root.t("btn.slot_" + slot)
                                 value: modelData.valid ? root.buttonActionLabel(modelData.actionCode) : ""
-                                HoverHandler { onHoveredChanged: buttonGrid.updateHover(buttonRow.modelData.index, hovered) }
+                                HoverHandler { onHoveredChanged: buttonGrid.updateHover(buttonRow, hovered) }
                             }
                         }
                         Label { visible: root.controller.buttons.length === 0; text: root.t("value.unknown") }

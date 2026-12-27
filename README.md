@@ -2,14 +2,26 @@
 
 Native Linux configurator for wireless gaming mice and peripherals built with C++20 and Qt 6 / Kirigami for KDE Plasma (Wayland) and Flatpak.
 
-## Current Status (Stage 1 — Read-Only Hardware Verification)
+## Supported devices and diagnostics
 
-- **Supported first target:** ZAOPIN Z2 Max (CompX / Nordic nRF52840 / PixArt PAW3950, over 2.4 GHz receiver `3554:f517` or USB-C cable).
-- **ZAOPIN diagnostics for CID 7, MID 14:** [Zaopin's device catalog](https://controlhub.top/zaopin/cfg.json) identifies the PAW3950 sensor. GearTune can read available settings and save a diagnostic report. Until the exact model is confirmed, it skips temporary driver activation and keeps `backup_complete` false.
+- GearTune reads the ZAOPIN Z2 Max (CompX / Nordic nRF52840 / PixArt PAW3950) over the 2.4 GHz receiver `3554:f517` or a USB-C cable.
+- For CID 7, MID 14, [Zaopin's device catalog](https://controlhub.top/zaopin/cfg.json) identifies the PAW3950 sensor. Until the exact model is confirmed, GearTune skips temporary driver activation and keeps `backup_complete` false.
 - **Safe read-only readout:** identifies the mouse (`CID`/`MID`), connection mode, battery level, voltage, firmware versions, polling rate, DPI stages and colors, LOD, debounce time, Motion Sync, Ripple Control, Angle Snapping, sensor mode, sleep timer, peak performance timeout, LED settings, and button assignments without writing to flash memory.
 - **Diagnostic export:** JSON schema 2 includes `backup_complete`, the raw settings bytes and checksum results. A complete snapshot requires an identified, online mouse and a verified 192-byte settings block (`0x0000..0x00BF`) for every listed device. Macro and shortcut contents are outside that block. Unavailable DPI values, colors and button actions are `null`.
 - **Permanent radio safety guards:** firmware flashing (`0x0D`), receiver pairing (`0x05`/`0x06`), factory reset (`0x09`), USB identity changes (`0x0B`/`0x0C`), and test modes (`0x11`) are blocked at the protocol layer.
 - **Extensible driver architecture:** device protocols live behind a modular `DeviceDriver` interface so additional mice and headsets can be added without rewriting the UI.
+
+## Edit DPI levels
+
+Connect one ZAOPIN 8K receiver (`3554:f517`, device type 5, CID 7, MID 5 or 14). GearTune enables editing only when it can read the current profile and verify the settings. Refresh, diagnostic export and both CLI probes remain read-only.
+
+1. Open **Performance & DPI** and select **Edit**.
+2. Choose 1–6 levels, enter 50–30,000 DPI in steps of 50 and select the active level. Only levels with valid stored values and colors are available. Reducing the count hides the last levels and preserves their stored settings.
+3. Select **Review changes** and check the marked level. Select **Save to mouse** to confirm. Keep the receiver connected and avoid using the DPI button during the write.
+
+Before writing, GearTune saves the previous levels as JSON in `dpi-history` under the application data directory. In Flatpak this is normally `~/.var/app/io.github.skyarse.GearTune/data/skyarse/GearTune/dpi-history/`. Use the saved values to re-enter the previous settings if needed. Level numbers start at 1.
+
+GearTune checks the profile again and reads back each change. An interruption can leave some changes applied. Refresh to check the current values before trying again. DPI writes have been tested with a simulated receiver. Physical device verification is still pending.
 
 ## One-Time USB Access Rule on Fedora
 

@@ -35,6 +35,7 @@ Controls.ApplicationWindow {
     readonly property color green: dark ? "#63dfb7" : "#087451"
     readonly property bool online: root.controller.deviceOnline && !root.controller.busy
     readonly property bool showDevice: currentSection !== 4 && online
+    readonly property string accessLabel: t(controller.readOnlyMode ? "banner.readonly_title" : "dpi.access")
 
     function t(key) {
         // Touch localeRevision so every binding updates live when language changes.
@@ -57,6 +58,8 @@ Controls.ApplicationWindow {
     function withUnit(value, unit) {
         return value < 0 ? t("value.unknown") : value + " " + t("value." + unit)
     }
+
+    DpiEditor { id: dpiEditor; ui: root }
 
     MessageDialog {
         id: confirmReport
@@ -235,20 +238,22 @@ Controls.ApplicationWindow {
                 Layout.bottomMargin: 7
                 spacing: 9
                 Glyph {
-                    name: "lock"; ink: root.muted; size: root.fs + 2
+                    name: root.controller.readOnlyMode ? "lock" : "target"
+                    ink: root.muted; size: root.fs + 2
                     Layout.alignment: Qt.AlignCenter
                     Layout.leftMargin: root.compact ? 0 : root.fs + 2
                 }
                 Label {
                     visible: !root.compact
                     Layout.fillWidth: true
-                    text: root.t("banner.readonly_title")
+                    text: root.accessLabel
                     color: root.muted
                     font.pixelSize: root.fs - 1
                 }
                 HoverHandler { id: lockHover }
                 Controls.ToolTip.visible: lockHover.hovered
-                Controls.ToolTip.text: root.t("banner.readonly_title") + "\n" + root.t("banner.readonly_body")
+                Controls.ToolTip.text: root.accessLabel + "\n" +
+                    root.t(root.controller.readOnlyMode ? "banner.readonly_body" : "dpi.access_hint")
             }
         }
     }
@@ -258,6 +263,7 @@ Controls.ApplicationWindow {
         required property string heading
         required property string glyph
         property string note
+        property bool editDpi: false
         default property alias rows: body.data
         color: root.surface
         radius: root.fs
@@ -275,6 +281,7 @@ Controls.ApplicationWindow {
             spacing: 0
             RowLayout {
                 Layout.fillWidth: true
+                Layout.minimumHeight: root.fs * 2
                 Layout.leftMargin: 5
                 Layout.rightMargin: 5
                 Layout.bottomMargin: root.fs * 0.8
@@ -289,6 +296,14 @@ Controls.ApplicationWindow {
                 Label {
                     text: panel.note; visible: text.length > 0
                     color: root.muted; font.pixelSize: root.fs - 2
+                }
+                ActionButton {
+                    visible: panel.editDpi
+                    implicitHeight: Math.max(28, root.fs * 2)
+                    horizontalPadding: root.fs * 0.65
+                    text: root.t("dpi.edit")
+                    glyph: "sliders"
+                    onClicked: dpiEditor.begin()
                 }
             }
             ColumnLayout {
@@ -545,7 +560,8 @@ Controls.ApplicationWindow {
 
                 Notice {
                     visible: !root.controller.busy && root.controller.warningKey.length > 0 && root.currentSection !== 4
-                    message: root.t(root.controller.warningKey)
+                    message: root.t(root.controller.warningKey === "warning.exact_model_unconfirmed"
+                        && !root.controller.readOnlyMode ? "dpi.limited" : root.controller.warningKey)
                 }
                 Notice {
                     visible: root.controller.statusMessage.length > 0
@@ -579,7 +595,7 @@ Controls.ApplicationWindow {
                         font.pixelSize: root.fs * 1.4
                         font.bold: true
                         text: {
-                            if (root.controller.busy) return root.t("status.scanning")
+                            if (root.controller.busy) return root.t(root.controller.applyingDpi ? "dpi.saving" : "status.scanning")
                             if (root.controller.permissionDenied) return root.t("banner.permission_title")
                             if (root.controller.linkStateCode === "protocol_mismatch") return root.t("status.protocol_mismatch")
                             if (root.controller.linkStateCode === "error") return root.t("status.error")
@@ -633,6 +649,7 @@ Controls.ApplicationWindow {
                     rowSpacing: root.gap
                     Panel {
                         heading: root.t("section.dpi_stages")
+                        editDpi: !root.controller.readOnlyMode
                         glyph: "target"
                         Layout.preferredWidth: 0.87
                         Label {
@@ -641,6 +658,14 @@ Controls.ApplicationWindow {
                             Layout.margins: 6
                             text: root.t("status.no_stages")
                             color: root.muted
+                        }
+                        Label {
+                            visible: root.controller.readOnlyMode && root.controller.dpiStages.length > 0
+                            Layout.fillWidth: true
+                            Layout.margins: 6
+                            text: root.t("dpi.unavailable")
+                            color: root.muted
+                            font.pixelSize: root.fs - 1
                         }
                         Repeater {
                             model: root.controller.dpiStages
@@ -891,4 +916,10 @@ Controls.ApplicationWindow {
         }
     }
     onCurrentSectionChanged: view.contentItem.contentY = 0
+    Connections {
+        target: root.controller
+        function onStatusMessageChanged() {
+            if (root.controller.statusMessage.length) view.contentItem.contentY = 0
+        }
+    }
 }

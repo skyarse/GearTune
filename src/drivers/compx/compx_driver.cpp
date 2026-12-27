@@ -14,6 +14,12 @@ namespace geartune::compx {
 namespace {
 
 constexpr int kWaitSliceMs = 50;
+// Zaopin exposes six levels even though the CompX memory layout reserves eight.
+constexpr size_t kMaxDpiLevels = 6;
+constexpr uint16_t kDpiCount = 0x02;
+constexpr uint16_t kDpiActive = 0x04;
+constexpr uint16_t kDpiValues = 0x0C;
+constexpr uint16_t kDpiColors = 0x2C;
 
 std::optional<std::vector<uint8_t>> send_and_receive(HidSession& session,
                                                      const Packet& packet,
@@ -93,6 +99,64 @@ std::vector<uint8_t> read_core_flash_block(HidSession& session,
 
 } // namespace
 
+std::vector<DpiValue> valid_dpi_slots(const DeviceSnapshot& snapshot) {
+    const auto& flash = snapshot.settings.raw_config_flash;
+    std::vector<DpiValue> slots;
+    if (flash.size() != kCoreFlashBytes) {
+        return slots;
+    }
+    for (size_t i = 0; i < kMaxDpiLevels; ++i) {
+        const auto* raw = &flash[kDpiValues + i * 4];
+        const auto dpi = decode_paw3950_dpi(raw);
+        if (!dpi.checksum_ok || !encode_paw3950_dpi(dpi.x_dpi, dpi.y_dpi) ||
+            !verify_group_checksum(&flash[kDpiColors + i * 4], 4)) {
+            break;
+        }
+        slots.push_back({dpi.x_dpi, dpi.y_dpi});
+    }
+    return slots;
+}
+
+std::optional<DpiConfig> editable_dpi(const DeviceSnapshot& snapshot) {
+    const auto& id = snapshot.identity;
+    const auto& settings = snapshot.settings;
+    if (snapshot.link_state != LinkState::Online || !snapshot.read_only_enforced ||
+        id.driver_id != "compx_zaopin" || id.vendor_id != kVendorId || id.product_id != 0xF517 ||
+        id.hidraw_path.empty() || id.connection_mode != ConnectionMode::Wireless8K ||
+        id.device_type_code != 5 || id.cid != 7 || id.sensor_name != "PAW3950" ||
+        !settings.active_profile || settings.raw_config_flash.size() != kCoreFlashBytes ||
+        settings.invalid_field_checksums != 0 || settings.valid_field_checksums <= 0) {
+        return std::nullopt;
+    }
+
+    // The vendor confirms MID 14's DPI format but not its retail name.
+    // This exception is limited to DPI and never changes backup eligibility.
+    const bool z2_max = id.mid == 5 && id.exact_model_verified && snapshot.warnings.empty();
+    const bool mid14 = id.mid == 14 && !id.exact_model_verified && snapshot.warnings.size() == 1 &&
+                       snapshot.warnings.front() == "exact_model_unconfirmed";
+    if (!z2_max && !mid14) {
+        return std::nullopt;
+    }
+
+    const auto decoded = decode_core_flash(settings.raw_config_flash, true);
+    auto slots = valid_dpi_slots(snapshot);
+    const auto count = settings.dpi_stages.size();
+    if (decoded.invalid_field_checksums || !decoded.active_dpi_stage ||
+        decoded.active_dpi_stage != settings.active_dpi_stage || decoded.dpi_stage_count != settings.dpi_stage_count ||
+        count != decoded.dpi_stages.size() || count > slots.size()) {
+        return std::nullopt;
+    }
+    slots.resize(count);
+    for (size_t i = 0; i < count; ++i) {
+        const auto& stage = settings.dpi_stages[i];
+        if (stage.index != static_cast<int>(i) || !stage.has_dpi() || !stage.color_checksum_ok ||
+            slots[i] != DpiValue{stage.x_dpi, stage.y_dpi}) {
+            return std::nullopt;
+        }
+    }
+    return DpiConfig{*decoded.active_dpi_stage, std::move(slots)};
+}
+
 CompxDriver::CompxDriver(std::shared_ptr<HidTransport> transport, DriverOptions options)
     : transport_(std::move(transport)), options_(options) {}
 
@@ -149,7 +213,128 @@ std::vector<DeviceSnapshot> CompxDriver::probe_all_readonly() const {
     return snapshots;
 }
 
-DeviceSnapshot CompxDriver::probe_node_readonly(const HidDeviceNode& node) const {
+DpiWriteResult CompxDriver::apply_dpi(const DeviceSnapshot& expected, const DpiConfig& requested) const {
+    const auto current = editable_dpi(expected);
+    const auto slots = valid_dpi_slots(expected);
+    const auto count = requested.stages.size();
+    if (!current || count == 0 || count > slots.size() ||
+        requested.active < 0 || static_cast<size_t>(requested.active) >= count) {
+        return DpiWriteResult::Invalid;
+    }
+
+    // Validate the entire edit before sending anything. Keep disabled levels and
+    // all colour bytes intact so that increasing the count restores those slots.
+    auto memory = expected.settings.raw_config_flash;
+    std::vector<Packet> changes;
+    auto queue = [&](uint16_t address, const auto& bytes) {
+        if (std::equal(bytes.begin(), bytes.end(), memory.begin() + address)) {
+            return true;
+        }
+        const auto packet = build_write_flash_packet(address, {bytes.begin(), bytes.end()}, true);
+        if (!packet) {
+            return false;
+        }
+        changes.push_back(*packet);
+        return true;
+    };
+    for (size_t i = 0; i < count; ++i) {
+        const auto& stage = requested.stages[i];
+        // The firmware can use alternate multiplier bits for the same DPI.
+        if (stage == slots[i]) {
+            continue;
+        }
+        const auto bytes = encode_paw3950_dpi(stage.x, stage.y);
+        if (!bytes || !queue(kDpiValues + i * 4, *bytes)) {
+            return DpiWriteResult::Invalid;
+        }
+    }
+    // Every intermediate state must have active < count, even if power is lost.
+    const auto active = encode_checked_pair(static_cast<uint8_t>(requested.active));
+    const auto levels = encode_checked_pair(static_cast<uint8_t>(count));
+    const bool shrinking = count < current->stages.size();
+    if ((shrinking && !queue(kDpiActive, active)) || !queue(kDpiCount, levels) ||
+        (!shrinking && !queue(kDpiActive, active))) {
+        return DpiWriteResult::Invalid;
+    }
+    if (changes.empty()) {
+        return DpiWriteResult::Success;
+    }
+    if (!transport_ || options_.stop_token.stop_requested()) {
+        return DpiWriteResult::Failed;
+    }
+
+    const auto& id = expected.identity;
+    const auto nodes = transport_->enumerate_by_vid(kVendorId);
+    const HidDeviceNode* target = nullptr;
+    for (const auto& node : nodes) {
+        if (node.vendor_id != id.vendor_id || node.product_id != id.product_id ||
+            !has_hid_collection(node.report_descriptor, kUsagePage, kUsage, kReportId, kPacketSize - 1)) {
+            continue;
+        }
+        if (target || node.path != id.hidraw_path || !node.accessible || node.permission_denied) {
+            return DpiWriteResult::Changed;
+        }
+        target = &node;
+    }
+    if (!target) {
+        return DpiWriteResult::Changed;
+    }
+    bool denied = false;
+    std::string error;
+    auto session = transport_->open(*target, denied, error);
+    if (!session) {
+        return DpiWriteResult::Changed;
+    }
+
+    // Keep a single file descriptor from the fresh handshake to the final readback.
+    auto matches = [&]() {
+        const auto fresh = probe_node_readonly(*target, session.get());
+        return editable_dpi(fresh) && fresh.identity.mid == id.mid &&
+               fresh.identity.mouse_firmware == id.mouse_firmware &&
+               fresh.identity.receiver_firmware == id.receiver_firmware &&
+               fresh.settings.active_profile == expected.settings.active_profile &&
+               fresh.settings.raw_config_flash == memory;
+    };
+    if (!matches()) {
+        return DpiWriteResult::Changed;
+    }
+    auto confirm = [&](uint8_t command, int value) {
+        const auto request = build_request_packet(command, 0, {});
+        const auto reply = request ? send_and_receive(*session, *request, options_, error) : std::nullopt;
+        return reply && (*reply)[5] >= 1 && (*reply)[6] == value;
+    };
+    auto check_field = [&](uint16_t address, uint8_t length) {
+        const auto read = build_read_flash_packet(address, length);
+        const auto reply = read ? send_and_receive(*session, *read, options_, error) : std::nullopt;
+        const auto first = memory.begin() + address;
+        return reply && std::equal(first, first + length, reply->begin() + 6);
+    };
+    DriverOptions once = options_;
+    once.max_retries = 1;
+    bool started = false;
+    for (const auto& packet : changes) {
+        const uint16_t address = (static_cast<uint16_t>(packet[3]) << 8) | packet[4];
+        const uint8_t length = packet[5];
+        // A physical DPI button can change the active level between packets.
+        if (!confirm(kCmdMouseOnline, 1) || !confirm(kCmdGetProfile, *expected.settings.active_profile) ||
+            (address >= kDpiValues && !check_field(address, length)) || !check_field(kDpiCount, 4)) {
+            return started ? DpiWriteResult::Failed : DpiWriteResult::Changed;
+        }
+        // A missing echo does not mean the mouse ignored the write. Never replay it.
+        started = true;
+        const auto echo = send_and_receive(*session, packet, once, error);
+        if (!echo || !verify_write_echo(packet, *echo)) {
+            return DpiWriteResult::Failed;
+        }
+        std::copy_n(packet.begin() + 6, length, memory.begin() + address);
+        if (!check_field(address, length)) {
+            return DpiWriteResult::Failed;
+        }
+    }
+    return matches() ? DpiWriteResult::Success : DpiWriteResult::Failed;
+}
+
+DeviceSnapshot CompxDriver::probe_node_readonly(const HidDeviceNode& node, HidSession* session) const {
     DeviceSnapshot snap;
     snap.identity.driver_id = driver_id();
     snap.identity.vendor_id = node.vendor_id;
@@ -158,13 +343,17 @@ DeviceSnapshot CompxDriver::probe_node_readonly(const HidDeviceNode& node) const
     snap.identity.model_name = "CompX / ZAOPIN Mouse";
     snap.read_only_enforced = true;
 
-    bool permission_denied = false;
+    std::unique_ptr<HidSession> opened;
     std::string error;
-    auto session = transport_->open(node, permission_denied, error);
     if (!session) {
-        snap.link_state = permission_denied ? LinkState::PermissionDenied : LinkState::Error;
-        snap.status_detail = permission_denied ? "hidraw_permission_denied" : error;
-        return snap;
+        bool permission_denied = false;
+        opened = transport_->open(node, permission_denied, error);
+        if (!opened) {
+            snap.link_state = permission_denied ? LinkState::PermissionDenied : LinkState::Error;
+            snap.status_detail = permission_denied ? "hidraw_permission_denied" : error;
+            return snap;
+        }
+        session = opened.get();
     }
 
     auto record_failure = [&]() {
@@ -284,7 +473,9 @@ DeviceSnapshot CompxDriver::probe_node_readonly(const HidDeviceNode& node) const
 
     // 5. Read-only core flash memory [0x0000..0x00BF].
     auto flash = read_core_flash_block(*session, options_, error);
-    if (known->exact_model_verified && flash.empty() && error.empty() && !options_.stop_token.stop_requested()) {
+    // A caller-supplied session is doing DPI verification. Do not change driver mode there.
+    if (opened && known->exact_model_verified && flash.empty() && error.empty() &&
+        !options_.stop_token.stop_requested()) {
         // Per hrtz protocol docs, some CompX mice require PC driver active (0x02=[1])
         // during readback and reset (0x02=[0]) immediately after.
         const auto on = build_request_packet(kCmdPcDriverStatus, 0, {1});

@@ -6,11 +6,17 @@
 
 #include <QClipboard>
 #include <QColor>
+#include <QDateTime>
+#include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMetaObject>
 #include <QSaveFile>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QStyleHints>
 #include <QUrl>
 #include <QVariantMap>
@@ -26,6 +32,33 @@ int tri_bool(const std::optional<bool>& opt) {
         return -1;
     }
     return *opt ? 1 : 0;
+}
+
+bool save_dpi_history(const DeviceSnapshot& device) {
+    const auto data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    const QDir folder(data + QStringLiteral("/dpi-history"));
+    if (data.isEmpty() || !folder.mkpath(QStringLiteral("."))) {
+        return false;
+    }
+
+    QJsonArray levels;
+    for (const auto& value : compx::valid_dpi_slots(device)) {
+        levels.append(QJsonObject{{"x", value.x}, {"y", value.y}});
+    }
+    const QJsonObject original{
+        {"model", QString::fromStdString(device.identity.model_name)},
+        {"profile", device.settings.active_profile.value()},
+        {"level_count", device.settings.dpi_stage_count.value()},
+        {"active_level", device.settings.active_dpi_stage.value() + 1},
+        {"stored_dpi", levels}
+    };
+    const auto name = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz'.json'"));
+    const auto path = folder.filePath(name);
+    const auto json = QJsonDocument(original).toJson();
+    QSaveFile file(path);
+    return !QFileInfo::exists(path) && file.open(QIODevice::WriteOnly) &&
+           file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) &&
+           file.write(json) == json.size() && file.commit();
 }
 
 } // namespace
@@ -66,6 +99,10 @@ bool AppController::mouseSleeping() const {
 
 bool AppController::deviceOnline() const {
     return primary() && primary()->link_state == LinkState::Online;
+}
+
+bool AppController::readOnlyMode() const {
+    return snapshots_.size() != 1 || !compx::editable_dpi(snapshots_.front());
 }
 
 QString AppController::warningKey() const {
@@ -246,6 +283,17 @@ QVariantList AppController::dpiStages() const {
     return list;
 }
 
+QVariantList AppController::dpiSlots() const {
+    QVariantList list;
+    if (busy_ || readOnlyMode()) {
+        return list;
+    }
+    for (const auto& value : compx::valid_dpi_slots(snapshots_.front())) {
+        list.append(QVariantMap{{"x", value.x}, {"y", value.y}});
+    }
+    return list;
+}
+
 QVariantList AppController::buttons() const {
     QVariantList list;
     if (!primary()) {
@@ -327,22 +375,71 @@ QString AppController::trKey(const QString& key) const {
 }
 
 void AppController::refreshDevices() {
+    if (!busy_) {
+        runDeviceTask(std::nullopt);
+    }
+}
+
+void AppController::applyDpi(int active, const QVariantList& stages) {
     if (busy_) {
         return;
     }
+    if (readOnlyMode() || active < 0 || active >= stages.size() ||
+        stages.size() > static_cast<qsizetype>(compx::valid_dpi_slots(snapshots_.front()).size())) {
+        setStatusMessage(QStringLiteral("dpi.invalid"), true);
+        return;
+    }
+    compx::DpiConfig edit{active, {}};
+    for (const auto& stage : stages) {
+        const auto fields = stage.toMap();
+        const int x = fields.value("x").toString().toInt();
+        const int y = fields.value("y").toString().toInt();
+        if (x < 50 || x > 30000 || x % 50 || y < 50 || y > 30000 || y % 50) {
+            setStatusMessage(QStringLiteral("dpi.invalid"), true);
+            return;
+        }
+        edit.stages.push_back({x, y});
+    }
+    if (edit == compx::editable_dpi(snapshots_.front())) {
+        return;
+    }
+    if (!save_dpi_history(snapshots_.front())) {
+        setStatusMessage(QStringLiteral("dpi.history_failed"), true);
+        return;
+    }
+    runDeviceTask(std::move(edit));
+}
+
+void AppController::runDeviceTask(std::optional<compx::DpiConfig> edit) {
     busy_ = true;
+    applying_dpi_ = edit.has_value();
+    const auto expected = edit ? std::optional(snapshots_.front()) : std::nullopt;
     setStatusMessage({});
     emit stateChanged();
 
-    probe_thread_ = std::jthread([this](std::stop_token stop) {
+    probe_thread_ = std::jthread([this, expected, edit = std::move(edit)](std::stop_token stop) {
+        using Result = compx::DpiWriteResult;
+        Result result = Result::Failed;
         std::vector<DeviceSnapshot> results;
         bool failed = false;
         try {
             DeviceManager manager;
             compx::DriverOptions options;
             options.stop_token = stop;
-            manager.register_driver(std::make_unique<compx::CompxDriver>(create_linux_hidraw_transport(), options));
+            auto driver = std::make_unique<compx::CompxDriver>(create_linux_hidraw_transport(), options);
+            if (edit) {
+                result = driver->apply_dpi(*expected, *edit);
+            }
+            // Even a lost echo can mean that one or more levels changed.
+            manager.register_driver(std::move(driver));
             results = manager.probe_all_readonly();
+            if (edit && result == Result::Success &&
+                (results.size() != 1 || results.front().identity.hidraw_path != expected->identity.hidraw_path ||
+                 results.front().identity.mid != expected->identity.mid ||
+                 results.front().settings.active_profile != expected->settings.active_profile ||
+                 compx::editable_dpi(results.front()) != edit)) {
+                result = Result::Failed;
+            }
         } catch (...) {
             failed = true;
         }
@@ -352,10 +449,19 @@ void AppController::refreshDevices() {
 
         QMetaObject::invokeMethod(
             this,
-            [this, failed, results = std::move(results)]() mutable {
+            [this, failed, result, results = std::move(results)]() mutable {
                 probe_failed_ = failed;
                 snapshots_ = std::move(results);
                 busy_ = false;
+                if (applying_dpi_) {
+                    applying_dpi_ = false;
+                    switch (failed ? Result::Failed : result) {
+                    case Result::Success: setStatusMessage(QStringLiteral("dpi.saved")); break;
+                    case Result::Changed: setStatusMessage(QStringLiteral("dpi.changed"), true); break;
+                    case Result::Invalid: setStatusMessage(QStringLiteral("dpi.invalid"), true); break;
+                    case Result::Failed: setStatusMessage(QStringLiteral("dpi.failed"), true); break;
+                    }
+                }
                 emit stateChanged();
             },
             Qt::QueuedConnection);

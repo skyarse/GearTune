@@ -35,6 +35,7 @@ static void test_preferences() {
         const auto entries = QJsonDocument::fromJson(catalog.readAll()).object();
         for (const auto* key : {"nav.overview", "nav.performance", "nav.power", "nav.buttons", "nav.settings",
                                 "theme.system", "theme.light", "theme.dark", "warning.exact_model_unconfirmed",
+                                "dpi.title", "dpi.edit", "dpi.invalid", "dpi.saved", "dpi.write", "dpi.limited",
                                 "btn.act.scroll_left", "btn.act.scroll_right", "btn.act.scroll_up", "btn.act.scroll_down"}) {
             const auto label = entries.value(key).toString();
             assert(!label.trimmed().isEmpty() && label != key && restored.trKey(key) == label);
@@ -49,11 +50,16 @@ int main(int argc, char** argv) {
     QTemporaryDir dir;
     assert(dir.isValid());
     qputenv("XDG_CONFIG_HOME", dir.path().toUtf8());
+    qputenv("XDG_DATA_HOME", dir.path().toUtf8());
     QGuiApplication app(argc, argv);
     test_preferences();
     geartune::gui::AppController controller;
     controller.setLanguagePreference("en");
     assert(!controller.backupComplete());
+    assert(controller.readOnlyMode() && controller.dpiSlots().isEmpty());
+    controller.applyDpi(0, {QVariantMap{{"x", 400}, {"y", 400}}});
+    assert(!controller.busy() && !controller.applyingDpi());
+    assert(controller.statusError() && controller.statusMessage() == controller.trKey("dpi.invalid"));
     assert(controller.batteryChargingState() == -1);
     assert(controller.peakTimeoutState() == -1);
     const auto path = dir.filePath("report with spaces.json");

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/device.hpp"
+#include "drivers/compx/compx_driver.hpp"
 #include "gui/i18n.hpp"
 
 #include <QObject>
@@ -21,7 +22,8 @@ class AppController final : public QObject {
     Q_PROPERTY(bool deviceOnline READ deviceOnline NOTIFY stateChanged)
     Q_PROPERTY(bool backupComplete READ backupComplete NOTIFY stateChanged)
     Q_PROPERTY(QString warningKey READ warningKey NOTIFY stateChanged)
-    Q_PROPERTY(bool readOnlyMode READ readOnlyMode CONSTANT)
+    Q_PROPERTY(bool readOnlyMode READ readOnlyMode NOTIFY stateChanged)
+    Q_PROPERTY(bool applyingDpi READ applyingDpi NOTIFY stateChanged)
 
     Q_PROPERTY(QString modelName READ modelName NOTIFY stateChanged)
     Q_PROPERTY(QString sensorName READ sensorName NOTIFY stateChanged)
@@ -75,7 +77,8 @@ public:
     bool deviceOnline() const;
     bool backupComplete() const { return has_complete_backup(snapshots_); }
     QString warningKey() const;
-    bool readOnlyMode() const { return true; }
+    bool readOnlyMode() const;
+    bool applyingDpi() const { return applying_dpi_; }
 
     QString modelName() const;
     QString sensorName() const;
@@ -125,6 +128,8 @@ public:
 
     Q_INVOKABLE QString trKey(const QString& key) const;
     Q_INVOKABLE void refreshDevices();
+    Q_INVOKABLE QVariantList dpiSlots() const;
+    Q_INVOKABLE void applyDpi(int active, const QVariantList& stages);
     Q_INVOKABLE bool exportDiagnosticJson(const QString& fileUrlOrPath, bool allowIncomplete = false);
     Q_INVOKABLE void copyUdevCommand();
 
@@ -136,6 +141,7 @@ signals:
 
 private:
     const DeviceSnapshot* primary() const;
+    void runDeviceTask(std::optional<compx::DpiConfig> edit);
     void applyTheme(const QString& pref);
     void setStatusMessage(const QString& key, bool error = false);
 
@@ -145,6 +151,7 @@ private:
     QString status_key_;
     bool status_error_ = false;
     bool busy_ = false;
+    bool applying_dpi_ = false;
     bool probe_failed_ = false;
     std::vector<DeviceSnapshot> snapshots_;
     std::jthread probe_thread_;

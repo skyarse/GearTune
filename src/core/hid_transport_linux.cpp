@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <linux/hidraw.h>
+#include <linux/input.h>
 #include <poll.h>
 #include <sstream>
 #include <sys/ioctl.h>
@@ -42,9 +43,10 @@ UeventInfo parse_uevent(const fs::path& uevent_path) {
             unsigned int bus = 0;
             unsigned int vid = 0;
             unsigned int pid = 0;
-            if (iss >> std::hex >> bus >> vid >> pid) {
-                info.vendor_id = static_cast<uint16_t>(vid & 0xFFFF);
-                info.product_id = static_cast<uint16_t>(pid & 0xFFFF);
+            if ((iss >> std::hex >> bus >> vid >> pid) && bus == BUS_USB &&
+                vid <= UINT16_MAX && pid <= UINT16_MAX) {
+                info.vendor_id = static_cast<uint16_t>(vid);
+                info.product_id = static_cast<uint16_t>(pid);
                 info.valid = true;
             }
         } else if (line.rfind("HID_NAME=", 0) == 0) {
@@ -59,8 +61,15 @@ std::vector<uint8_t> read_sysfs_descriptor(const fs::path& desc_path) {
     if (!in.is_open()) {
         return {};
     }
-    return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)),
-                                std::istreambuf_iterator<char>());
+    // A sysfs file can disappear after open. istream::read records the error
+    // in the stream, whereas direct streambuf iteration can throw on unplug.
+    std::vector<uint8_t> descriptor(HID_MAX_DESCRIPTOR_SIZE + 1);
+    in.read(reinterpret_cast<char*>(descriptor.data()), descriptor.size());
+    if (in.bad() || !in.eof()) {
+        return {};
+    }
+    descriptor.resize(static_cast<size_t>(in.gcount()));
+    return descriptor;
 }
 
 std::vector<uint8_t> read_ioctl_descriptor(int fd) {
@@ -71,7 +80,7 @@ std::vector<uint8_t> read_ioctl_descriptor(int fd) {
     }
     hidraw_report_descriptor desc{};
     desc.size = static_cast<uint32_t>(desc_size);
-    if (ioctl(fd, HIDIOCGRDESC, &desc) < 0) {
+    if (ioctl(fd, HIDIOCGRDESC, &desc) < 0 || desc.size != static_cast<uint32_t>(desc_size)) {
         return {};
     }
     return std::vector<uint8_t>(desc.value, desc.value + desc.size);
@@ -88,12 +97,16 @@ public:
     }
 
     bool write_report(const std::vector<uint8_t>& report, std::string& error) override {
+        error.clear();
         if (fd_ < 0) {
             error = "HID handle is closed";
             return false;
         }
         const ssize_t written = ::write(fd_, report.data(), report.size());
         if (written < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+                return false;
+            }
             error = std::string("hidraw write failed: ") + std::strerror(errno);
             return false;
         }
@@ -105,6 +118,7 @@ public:
     }
 
     std::optional<std::vector<uint8_t>> read_report(int timeout_ms, std::string& error) override {
+        error.clear();
         if (fd_ < 0) {
             error = "HID handle is closed";
             return std::nullopt;
@@ -121,7 +135,11 @@ public:
             error = std::string("hidraw poll failed: ") + std::strerror(errno);
             return std::nullopt;
         }
-        if (ready == 0) {
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            error = "HID device disconnected or unavailable";
+            return std::nullopt;
+        }
+        if (!(pfd.revents & POLLIN)) {
             return std::nullopt;
         }
 
@@ -132,6 +150,10 @@ public:
                 return std::nullopt;
             }
             error = std::string("hidraw read failed: ") + std::strerror(errno);
+            return std::nullopt;
+        }
+        if (n == 0) {
+            error = "HID device disconnected";
             return std::nullopt;
         }
         buf.resize(static_cast<size_t>(n));
@@ -148,17 +170,13 @@ public:
         std::vector<HidDeviceNode> nodes;
         const fs::path sys_hidraw("/sys/class/hidraw");
         std::error_code ec;
-        if (!fs::exists(sys_hidraw, ec)) {
-            return nodes;
-        }
-
-        for (const auto& entry : fs::directory_iterator(sys_hidraw, ec)) {
-            const std::string name = entry.path().filename().string();
+        for (fs::directory_iterator entry(sys_hidraw, ec), end; !ec && entry != end; entry.increment(ec)) {
+            const std::string name = entry->path().filename().string();
             if (name.rfind("hidraw", 0) != 0) {
                 continue;
             }
 
-            const fs::path dev_dir = entry.path() / "device";
+            const fs::path dev_dir = entry->path() / "device";
             const UeventInfo uevent = parse_uevent(dev_dir / "uevent");
             if (!uevent.valid || uevent.vendor_id != vendor_id) {
                 continue;
@@ -169,17 +187,17 @@ public:
             node.vendor_id = uevent.vendor_id;
             node.product_id = uevent.product_id;
             node.hid_name = uevent.hid_name;
-            node.report_descriptor = read_sysfs_descriptor(dev_dir / "report_descriptor");
 
             const int fd = ::open(node.path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
             if (fd >= 0) {
                 node.accessible = true;
-                if (node.report_descriptor.empty()) {
-                    node.report_descriptor = read_ioctl_descriptor(fd);
-                }
+                node.report_descriptor = read_ioctl_descriptor(fd);
                 ::close(fd);
             } else if (errno == EACCES || errno == EPERM) {
                 node.permission_denied = true;
+                node.report_descriptor = read_sysfs_descriptor(dev_dir / "report_descriptor");
+            } else {
+                continue;
             }
 
             nodes.push_back(std::move(node));
@@ -191,19 +209,30 @@ public:
         return nodes;
     }
 
-    std::unique_ptr<HidSession> open(const std::string& path,
+    std::unique_ptr<HidSession> open(const HidDeviceNode& node,
                                      bool& permission_denied,
                                      std::string& error) const override {
+        error.clear();
         permission_denied = false;
-        const int fd = ::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        const int fd = ::open(node.path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) {
             if (errno == EACCES || errno == EPERM) {
                 permission_denied = true;
             }
-            error = std::string("Cannot open ") + path + ": " + std::strerror(errno);
+            error = std::string("Cannot open ") + node.path + ": " + std::strerror(errno);
             return nullptr;
         }
-        return std::make_unique<LinuxHidrawSession>(fd);
+        auto session = std::make_unique<LinuxHidrawSession>(fd);
+        // A hidraw number can be recycled between enumeration and this open.
+        hidraw_devinfo info{};
+        if (ioctl(fd, HIDIOCGRAWINFO, &info) < 0 || info.bustype != BUS_USB ||
+            static_cast<uint16_t>(info.vendor) != node.vendor_id ||
+            static_cast<uint16_t>(info.product) != node.product_id ||
+            node.report_descriptor.empty() || read_ioctl_descriptor(fd) != node.report_descriptor) {
+            error = "HID device changed or unavailable: " + node.path;
+            return nullptr;
+        }
+        return session;
     }
 };
 

@@ -28,20 +28,32 @@ Kirigami.ApplicationWindow {
     }
 
     function buttonActionLabel(code) {
+        if (!code) return t("value.unknown")
         const key = "btn.act." + code
         const translated = t(key)
         return translated === key ? code : translated
     }
 
+    MessageDialog {
+        id: confirmReport
+        text: t("status.backup_unavailable")
+        informativeText: t("dialog.report_warning")
+        buttons: MessageDialog.Save | MessageDialog.Cancel
+        onAccepted: exportDialog.chooseFile(true)
+    }
+
     FileDialog {
         id: exportDialog
+        property bool reportOnly: false
         fileMode: FileDialog.SaveFile
         defaultSuffix: "json"
         nameFilters: ["JSON (*.json)"]
-        currentFile: "zaopin-z2-max-backup.json"
-        onAccepted: {
-            appController.exportDiagnosticJson(selectedFile)
+        function chooseFile(report) {
+            reportOnly = report
+            selectedFile = currentFolder + (report ? "/geartune-report.json" : "/geartune-backup.json")
+            open()
         }
+        onAccepted: appController.exportDiagnosticJson(selectedFile, reportOnly)
     }
 
     globalDrawer: Kirigami.GlobalDrawer {
@@ -110,10 +122,13 @@ Kirigami.ApplicationWindow {
                 onTriggered: appController.refreshDevices()
             },
             Kirigami.Action {
-                text: t("action.export_backup")
+                text: appController.backupComplete ? t("action.export_backup") : t("action.export_report")
                 icon.name: "document-save"
                 enabled: !appController.busy
-                onTriggered: exportDialog.open()
+                onTriggered: {
+                    if (appController.backupComplete) exportDialog.chooseFile(false)
+                    else confirmReport.open()
+                }
             }
         ]
 
@@ -130,7 +145,7 @@ Kirigami.ApplicationWindow {
 
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
-                visible: appController.permissionDenied
+                visible: !appController.busy && appController.permissionDenied
                 type: Kirigami.MessageType.Warning
                 text: t("banner.permission_title") + ": " + t("banner.permission_body")
                 actions: [
@@ -144,8 +159,15 @@ Kirigami.ApplicationWindow {
 
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
+                visible: !appController.busy && appController.warningKey.length > 0
+                type: Kirigami.MessageType.Warning
+                text: t(appController.warningKey)
+            }
+
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
                 visible: appController.statusMessage.length > 0
-                type: Kirigami.MessageType.Positive
+                type: appController.statusError ? Kirigami.MessageType.Error : Kirigami.MessageType.Positive
                 text: appController.statusMessage
             }
 
@@ -159,10 +181,18 @@ Kirigami.ApplicationWindow {
             Kirigami.PlaceholderMessage {
                 Layout.fillWidth: true
                 Layout.topMargin: Kirigami.Units.gridUnit * 2
-                visible: root.currentSection < 4 && !appController.busy && (!appController.hasDevice || appController.mouseSleeping)
+                visible: root.currentSection < 4 && !appController.busy && !appController.deviceOnline && !appController.permissionDenied
                 icon.name: appController.mouseSleeping ? "system-suspend" : "input-mouse"
-                text: appController.mouseSleeping ? t("status.sleeping_title") : t("status.no_device_title")
-                explanation: appController.mouseSleeping ? t("status.sleeping_body") : t("status.no_device_body")
+                text: {
+                    if (appController.linkStateCode === "protocol_mismatch") return t("status.protocol_mismatch")
+                    if (appController.linkStateCode === "error") return t("status.error")
+                    return appController.mouseSleeping ? t("status.sleeping_title") : t("status.no_device_title")
+                }
+                explanation: {
+                    if (appController.linkStateCode === "protocol_mismatch") return t("status.protocol_mismatch_body")
+                    if (appController.linkStateCode === "error") return t("status.error_body")
+                    return appController.mouseSleeping ? t("status.sleeping_body") : t("status.no_device_body")
+                }
                 helpfulAction: Kirigami.Action {
                     text: t("action.refresh")
                     icon.name: "view-refresh"
@@ -173,7 +203,7 @@ Kirigami.ApplicationWindow {
             // ===== SECTION 0: OVERVIEW =====
             Kirigami.FormLayout {
                 Layout.fillWidth: true
-                visible: root.currentSection === 0 && !appController.busy && appController.hasDevice && !appController.mouseSleeping
+                visible: root.currentSection === 0 && !appController.busy && appController.deviceOnline
 
                 Kirigami.Separator {
                     Kirigami.FormData.isSection: true
@@ -228,8 +258,8 @@ Kirigami.ApplicationWindow {
                 }
                 Controls.Label {
                     Kirigami.FormData.label: t("field.battery_state") + ":"
-                    text: appController.batteryKnown
-                          ? (appController.batteryCharging ? t("value.charging") : t("value.discharging"))
+                    text: appController.batteryChargingState >= 0
+                          ? (appController.batteryChargingState === 1 ? t("value.charging") : t("value.discharging"))
                           : t("value.unknown")
                 }
                 Controls.Label {
@@ -284,15 +314,22 @@ Kirigami.ApplicationWindow {
                     }
                     Controls.Label {
                         Kirigami.FormData.label: t("field.sensor_mode") + ":"
-                        text: appController.sensorModeCode.length > 0
-                              ? t("mode." + appController.sensorModeCode)
-                              : t("value.unknown")
+                        text: {
+                            const key = "mode." + appController.sensorModeCode
+                            const label = t(key)
+                            return label === key ? t("value.unknown") : label
+                        }
                     }
                 }
 
                 Kirigami.Heading {
                     level: 3
                     text: t("section.dpi_stages")
+                }
+
+                Controls.Label {
+                    visible: appController.dpiStages.length === 0
+                    text: t("value.unknown")
                 }
 
                 Repeater {
@@ -305,18 +342,26 @@ Kirigami.ApplicationWindow {
                                 width: 16
                                 height: 16
                                 radius: 8
+                                visible: modelData.colorValid
                                 color: modelData.color
                                 border.color: Kirigami.Theme.textColor
                                 border.width: 1
+                            }
+                            Controls.Label {
+                                visible: !modelData.colorValid
+                                text: t("value.unknown_color")
                             }
                             Controls.Label {
                                 text: t("value.stage_prefix") + " " + (modelData.index + 1)
                                 font.bold: modelData.active
                             }
                             Controls.Label {
-                                text: modelData.xDpi === modelData.yDpi
-                                      ? (modelData.xDpi + " DPI")
-                                      : (modelData.xDpi + " × " + modelData.yDpi + " DPI")
+                                text: {
+                                    if (!modelData.valid) return t("value.unknown")
+                                    return modelData.xDpi === modelData.yDpi
+                                        ? (modelData.xDpi + " DPI")
+                                        : (modelData.xDpi + " × " + modelData.yDpi + " DPI")
+                                }
                                 Layout.fillWidth: true
                             }
                             Controls.Label {
@@ -347,9 +392,11 @@ Kirigami.ApplicationWindow {
                 }
                 Controls.Label {
                     Kirigami.FormData.label: t("field.peak_timeout") + ":"
-                    text: appController.peakTimeoutSec >= 0
-                          ? (appController.peakTimeoutSec + " " + t("value.seconds"))
-                          : t("value.unknown")
+                    text: {
+                        if (appController.peakTimeoutState === 0) return t("value.off")
+                        if (appController.peakTimeoutState < 0 || appController.peakTimeoutSec < 0) return t("value.unknown")
+                        return appController.peakTimeoutSec + " " + t("value.seconds")
+                    }
                 }
                 Controls.Label {
                     Kirigami.FormData.label: t("field.long_range") + ":"
@@ -390,8 +437,12 @@ Kirigami.ApplicationWindow {
                     model: appController.buttons
                     delegate: Controls.Label {
                         Kirigami.FormData.label: t("btn.slot_" + modelData.index) + ":"
-                        text: root.buttonActionLabel(modelData.actionCode)
+                        text: modelData.valid ? root.buttonActionLabel(modelData.actionCode) : t("value.unknown")
                     }
+                }
+                Controls.Label {
+                    visible: appController.buttons.length === 0
+                    text: t("value.unknown")
                 }
             }
 
@@ -425,6 +476,7 @@ Kirigami.ApplicationWindow {
 
                 Controls.ComboBox {
                     Kirigami.FormData.label: t("field.theme") + ":"
+                    visible: appController.themeSupported
                     model: [
                         { code: "system", label: t("theme.system") },
                         { code: "light", label: t("theme.light") },

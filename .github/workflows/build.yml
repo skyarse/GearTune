@@ -51,6 +51,7 @@ jobs:
           ./build/geartune --version
           ./build/geartune-probe --json | python3 -m json.tool > /dev/null
           ./build/geartune --probe --json | python3 -m json.tool > /dev/null
+          python3 tests/test_cli.py build
 
       - name: Validate locales and metadata
         run: |
@@ -93,6 +94,9 @@ jobs:
 
           flatpak run --user --branch="$channel" "$app" --version
           flatpak run --user --branch="$channel" "$app" --probe --json | python3 -m json.tool > /dev/null
+
+          timeout 30s flatpak run --user --branch="$channel" --env=QT_QPA_PLATFORM=offscreen \
+            --env=QT_QUICK_BACKEND=software "$app" --check-ui
 
           (cd dist && sha256sum "$bundle" > SHA256SUMS && sha256sum --check SHA256SUMS)
 

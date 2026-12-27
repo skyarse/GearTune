@@ -6,13 +6,15 @@
 
 #include <QClipboard>
 #include <QColor>
-#include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QMetaObject>
+#include <QSaveFile>
 #include <QSettings>
 #include <QStyleHints>
 #include <QUrl>
 #include <QVariantMap>
+#include <algorithm>
 #include <thread>
 
 namespace geartune::gui {
@@ -38,15 +40,20 @@ AppController::AppController(QObject* parent) : QObject(parent) {
     applyTheme(theme_preference_);
 }
 
-AppController::~AppController() {
-    shutting_down_.store(true);
-    if (probe_thread_.joinable()) {
-        probe_thread_.join();
-    }
-}
-
 const DeviceSnapshot* AppController::primary() const {
-    return snapshots_.empty() ? nullptr : &snapshots_.front();
+    if (snapshots_.empty()) {
+        return nullptr;
+    }
+    const DeviceSnapshot* best = &snapshots_.front();
+    for (const auto& device : snapshots_) {
+        if (device.complete()) {
+            return &device;
+        }
+        if (best->link_state != LinkState::Online && device.link_state == LinkState::Online) {
+            best = &device;
+        }
+    }
+    return best;
 }
 
 bool AppController::permissionDenied() const {
@@ -59,6 +66,18 @@ bool AppController::mouseSleeping() const {
 
 bool AppController::deviceOnline() const {
     return primary() && primary()->link_state == LinkState::Online;
+}
+
+QString AppController::warningKey() const {
+    for (const char* warning : {"driver_deactivation_unconfirmed", "driver_activation_unconfirmed",
+                                "flash_read_unavailable", "paw3311_dpi_unavailable"}) {
+        for (const auto& device : snapshots_) {
+            if (std::ranges::find(device.warnings, warning) != device.warnings.end()) {
+                return QStringLiteral("warning.") + QString::fromLatin1(warning);
+            }
+        }
+    }
+    return deviceOnline() && !backupComplete() ? QStringLiteral("warning.incomplete") : QString();
 }
 
 QString AppController::modelName() const {
@@ -88,7 +107,7 @@ QString AppController::connectionCode() const {
 
 QString AppController::linkStateCode() const {
     if (!primary()) {
-        return QStringLiteral("disconnected");
+        return probe_failed_ ? QStringLiteral("error") : QStringLiteral("disconnected");
     }
     return QString::fromStdString(link_state_code(primary()->link_state));
 }
@@ -128,8 +147,8 @@ bool AppController::batteryKnown() const {
     return primary() && primary()->battery.percent.has_value();
 }
 
-bool AppController::batteryCharging() const {
-    return primary() && primary()->battery.charging.value_or(false);
+int AppController::batteryChargingState() const {
+    return primary() ? tri_bool(primary()->battery.charging) : -1;
 }
 
 int AppController::batteryVoltageMv() const {
@@ -174,6 +193,10 @@ int AppController::sleepTimerSec() const {
     return (primary() && primary()->settings.sleep_timer_sec) ? *primary()->settings.sleep_timer_sec : -1;
 }
 
+int AppController::peakTimeoutState() const {
+    return primary() ? tri_bool(primary()->settings.peak_timeout_enabled) : -1;
+}
+
 int AppController::peakTimeoutSec() const {
     return (primary() && primary()->settings.peak_timeout_sec) ? *primary()->settings.peak_timeout_sec : -1;
 }
@@ -215,7 +238,8 @@ QVariantList AppController::dpiStages() const {
         item.insert(QStringLiteral("yDpi"), st.y_dpi);
         item.insert(QStringLiteral("color"), QColor(st.r, st.g, st.b).name());
         item.insert(QStringLiteral("active"), st.index == active);
-        item.insert(QStringLiteral("valid"), st.dpi_checksum_ok);
+        item.insert(QStringLiteral("valid"), st.has_dpi());
+        item.insert(QStringLiteral("colorValid"), st.color_checksum_ok);
         list.push_back(item);
     }
     return list;
@@ -245,6 +269,7 @@ void AppController::setLanguagePreference(const QString& pref) {
     settings.setValue(QStringLiteral("ui/language"), catalog_.language_preference());
     ++locale_revision_;
     emit localeChanged();
+    emit statusMessageChanged();
 }
 
 void AppController::setThemePreference(const QString& pref) {
@@ -279,9 +304,20 @@ void AppController::applyTheme(const QString& pref) {
 }
 
 QString AppController::udevInstallCommand() const {
+    QString path = QStringLiteral(GEARTUNE_RULES_PATH);
+    if (QFileInfo::exists(QStringLiteral("/.flatpak-info"))) {
+        QSettings info(QStringLiteral("/.flatpak-info"), QSettings::IniFormat);
+        // Flatpak supplies the host path for the exact running installation and branch.
+        const QString app = info.value(QStringLiteral("Instance/app-path")).toString();
+        if (!app.startsWith(QLatin1Char('/'))) {
+            return {};
+        }
+        path = app + QStringLiteral("/share/geartune/70-geartune.rules");
+    }
+    path.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
     return QStringLiteral(
-        "sudo install -Dm644 /app/share/geartune/70-geartune.rules /etc/udev/rules.d/70-geartune.rules && "
-        "sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw");
+        "test -r '%1' && sudo install -Dm644 -- '%1' /etc/udev/rules.d/70-geartune.rules && "
+        "sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw").arg(path);
 }
 
 QString AppController::trKey(const QString& key) const {
@@ -289,72 +325,87 @@ QString AppController::trKey(const QString& key) const {
 }
 
 void AppController::refreshDevices() {
-    if (probe_running_.exchange(true)) {
+    if (busy_) {
         return;
     }
-    if (probe_thread_.joinable()) {
-        probe_thread_.join();
-    }
     busy_ = true;
+    setStatusMessage({});
     emit stateChanged();
 
-    probe_thread_ = std::thread([this]() {
-        DeviceManager manager;
-        manager.register_driver(std::make_unique<compx::CompxDriver>(create_linux_hidraw_transport()));
-        auto results = manager.probe_all_readonly();
-
-        if (shutting_down_.load()) {
-            probe_running_.store(false);
+    probe_thread_ = std::jthread([this](std::stop_token stop) {
+        std::vector<DeviceSnapshot> results;
+        bool failed = false;
+        try {
+            DeviceManager manager;
+            compx::DriverOptions options;
+            options.stop_token = stop;
+            manager.register_driver(std::make_unique<compx::CompxDriver>(create_linux_hidraw_transport(), options));
+            results = manager.probe_all_readonly();
+        } catch (...) {
+            failed = true;
+        }
+        if (stop.stop_requested()) {
             return;
         }
 
         QMetaObject::invokeMethod(
             this,
-            [this, results = std::move(results)]() mutable {
-                if (shutting_down_.load()) {
-                    probe_running_.store(false);
-                    return;
-                }
+            [this, failed, results = std::move(results)]() mutable {
+                probe_failed_ = failed;
                 snapshots_ = std::move(results);
                 busy_ = false;
-                probe_running_.store(false);
                 emit stateChanged();
             },
             Qt::QueuedConnection);
     });
 }
 
-bool AppController::exportDiagnosticJson(const QString& fileUrlOrPath) {
-    QString path = fileUrlOrPath;
-    const QUrl url(fileUrlOrPath);
-    if (url.isLocalFile()) {
-        path = url.toLocalFile();
+bool AppController::exportDiagnosticJson(const QString& fileUrlOrPath, bool allowIncomplete) {
+    const bool complete = backupComplete();
+    if (busy_ || (!complete && !allowIncomplete)) {
+        setStatusMessage(QStringLiteral("status.backup_unavailable"), true);
+        return false;
     }
-    if (path.isEmpty()) {
+    const QUrl url(fileUrlOrPath);
+    const QString path = url.isLocalFile() ? url.toLocalFile() : fileUrlOrPath;
+    const QFileInfo target(path);
+    if (path.isEmpty() || (!url.isLocalFile() && !url.scheme().isEmpty()) ||
+        target.isSymbolicLink() || (target.exists() && !target.isFile())) {
+        setStatusMessage(QStringLiteral("status.export_failed"), true);
+        return false;
+    }
+    // The file portal can pre-create an empty destination for a new report.
+    if (!complete && target.size() > 0) {
+        setStatusMessage(QStringLiteral("status.report_exists"), true);
         return false;
     }
 
     const std::string json = snapshots_to_diagnostic_json(snapshots_);
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        setStatusMessage(trKey(QStringLiteral("status.export_failed")));
+    const auto size = static_cast<qint64>(json.size());
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(json.data(), size) != size || !file.commit()) {
+        setStatusMessage(QStringLiteral("status.export_failed"), true);
         return false;
     }
-    file.write(json.data(), static_cast<qint64>(json.size()));
-    file.close();
-    setStatusMessage(trKey(QStringLiteral("status.exported")));
+    setStatusMessage(complete ? QStringLiteral("status.exported") : QStringLiteral("status.report_saved"));
     return true;
 }
 
 void AppController::copyUdevCommand() {
+    const QString command = udevInstallCommand();
+    if (command.isEmpty()) {
+        setStatusMessage(QStringLiteral("status.rule_unavailable"), true);
+        return;
+    }
     if (auto* clipboard = QGuiApplication::clipboard()) {
-        clipboard->setText(udevInstallCommand());
-        setStatusMessage(trKey(QStringLiteral("status.copied")));
+        clipboard->setText(command);
+        setStatusMessage(QStringLiteral("status.copied"));
     }
 }
 
-void AppController::setStatusMessage(const QString& msg) {
-    status_message_ = msg;
+void AppController::setStatusMessage(const QString& key, bool error) {
+    status_key_ = key;
+    status_error_ = error;
     emit statusMessageChanged();
 }
 

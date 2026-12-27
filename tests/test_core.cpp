@@ -5,11 +5,18 @@
 #include "drivers/compx/compx_driver.hpp"
 #include "drivers/compx/compx_protocol.hpp"
 
+#include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <iostream>
-#include <map>
-#include <queue>
+#include <deque>
+#include <functional>
+#include <thread>
 #include <vector>
+
+#ifdef NDEBUG
+#error "GearTune tests require active assertions"
+#endif
 
 using namespace geartune;
 using namespace geartune::compx;
@@ -23,6 +30,10 @@ std::vector<uint8_t> make_compx_vendor_descriptor() {
         0x09, 0x02,       // Usage (0x02)
         0xA1, 0x01,       // Collection (Application)
         0x85, 0x08,       // Report ID (8)
+        0x75, 0x08,       // Report Size (8)
+        0x95, 0x10,       // Report Count (16)
+        0x81, 0x02,       // Input (Data, Variable)
+        0x91, 0x02,       // Output (Data, Variable)
         0xC0              // End Collection
     };
 }
@@ -99,16 +110,46 @@ std::vector<uint8_t> make_sample_z2_max_flash() {
     return flash;
 }
 
+class FakeHidTransport final : public HidTransport {
+public:
+    std::vector<HidDeviceNode> nodes;
+    std::vector<uint8_t> flash;
+    mutable std::vector<uint8_t> recorded_commands;
+    mutable std::vector<uint8_t> driver_status;
+    mutable int reads = 0;
+    uint8_t fail_write_on = 0;
+    uint8_t fail_read_on = 0;
+    std::function<void(std::deque<Packet>&)> filter;
+
+    std::vector<HidDeviceNode> enumerate_by_vid(uint16_t vendor_id) const override {
+        std::vector<HidDeviceNode> out;
+        for (const auto& n : nodes) {
+            if (n.vendor_id == vendor_id) {
+                out.push_back(n);
+            }
+        }
+        return out;
+    }
+
+    std::unique_ptr<HidSession> open(const HidDeviceNode& node,
+                                     bool& permission_denied,
+                                     std::string& error) const override;
+};
+
 class FakeHidSession final : public HidSession {
 public:
-    explicit FakeHidSession(std::vector<uint8_t> flash) : flash_(std::move(flash)) {}
+    explicit FakeHidSession(const FakeHidTransport& device) : device_(device) {}
 
     bool write_report(const std::vector<uint8_t>& report, std::string& error) override {
         if (report.size() != kPacketSize) {
             error = "bad size";
             return false;
         }
-        sent_commands.push_back(report[1]);
+        device_.recorded_commands.push_back(report[1]);
+        if (report[1] == device_.fail_write_on) {
+            error = "write failed";
+            return false;
+        }
 
         Packet reply{};
         reply[0] = kReportId;
@@ -136,7 +177,7 @@ public:
         case kCmdFirmwareVersion:
             reply[5] = 2;
             reply[6] = 2;
-            reply[7] = 17;
+            reply[7] = 0x17;
             break;
         case kCmdReceiverFirmware:
             reply[5] = 2;
@@ -151,14 +192,19 @@ public:
             reply[5] = 1;
             reply[6] = 1;
             break;
+        case kCmdPcDriverStatus:
+            device_.driver_status.push_back(report[6]);
+            reply[5] = 1;
+            reply[6] = report[6];
+            break;
         case kCmdReadFlash: {
             const uint16_t addr = (static_cast<uint16_t>(report[3]) << 8) | report[4];
             const uint8_t len = report[5];
             reply[3] = report[3];
             reply[4] = report[4];
             reply[5] = len;
-            for (uint8_t i = 0; i < len && (addr + i) < flash_.size(); ++i) {
-                reply[6 + i] = flash_[addr + i];
+            for (uint8_t i = 0; i < len && (addr + i) < device_.flash.size(); ++i) {
+                reply[6 + i] = device_.flash[addr + i];
             }
             break;
         }
@@ -166,82 +212,61 @@ public:
             return true;
         }
 
-        reply[16] = compute_packet_checksum(reply);
-        inbox_.emplace(reply.begin(), reply.end());
+        inbox_.push_back(reply);
+        if (device_.filter) {
+            device_.filter(inbox_);
+        }
         return true;
     }
 
-    std::optional<std::vector<uint8_t>> read_report(int, std::string&) override {
+    std::optional<std::vector<uint8_t>> read_report(int timeout_ms, std::string& error) override {
+        ++device_.reads;
+        if (device_.recorded_commands.back() == device_.fail_read_on) {
+            error = "read failed";
+            return std::nullopt;
+        }
         if (inbox_.empty()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms));
             return std::nullopt;
         }
         auto pkt = inbox_.front();
-        inbox_.pop();
-        return pkt;
+        inbox_.pop_front();
+        pkt[16] = compute_packet_checksum(pkt);
+        return std::vector<uint8_t>(pkt.begin(), pkt.end());
     }
-
-    std::vector<uint8_t> sent_commands;
 
 private:
-    std::vector<uint8_t> flash_;
-    std::queue<std::vector<uint8_t>> inbox_;
+    const FakeHidTransport& device_;
+    std::deque<Packet> inbox_;
 };
 
-class FakeHidTransport final : public HidTransport {
-public:
-    std::vector<HidDeviceNode> nodes;
-    std::vector<uint8_t> flash;
-    mutable std::vector<uint8_t> recorded_commands;
-
-    std::vector<HidDeviceNode> enumerate_by_vid(uint16_t vendor_id) const override {
-        std::vector<HidDeviceNode> out;
-        for (const auto& n : nodes) {
-            if (n.vendor_id == vendor_id) {
-                out.push_back(n);
-            }
-        }
-        return out;
-    }
-
-    std::unique_ptr<HidSession> open(const std::string& path,
-                                     bool& permission_denied,
-                                     std::string& error) const override {
-        for (const auto& n : nodes) {
-            if (n.path == path) {
-                if (n.permission_denied) {
-                    permission_denied = true;
-                    error = "permission denied";
-                    return nullptr;
-                }
-                return std::make_unique<TrackingSession>(flash, recorded_commands);
-            }
-        }
-        error = "not found";
+std::unique_ptr<HidSession> FakeHidTransport::open(const HidDeviceNode& node,
+                                                   bool& permission_denied,
+                                                   std::string& error) const {
+    if (node.permission_denied) {
+        permission_denied = true;
+        error = "permission denied";
         return nullptr;
     }
+    return std::make_unique<FakeHidSession>(*this);
+}
 
-private:
-    class TrackingSession final : public HidSession {
-    public:
-        TrackingSession(std::vector<uint8_t> f, std::vector<uint8_t>& sink)
-            : inner_(std::move(f)), sink_(sink) {}
+std::shared_ptr<FakeHidTransport> make_mouse() {
+    auto transport = std::make_shared<FakeHidTransport>();
+    transport->flash = make_sample_z2_max_flash();
+    HidDeviceNode vendor_node;
+    vendor_node.path = "/dev/hidraw1";
+    vendor_node.vendor_id = kVendorId;
+    vendor_node.product_id = 0xF517;
+    vendor_node.accessible = true;
+    vendor_node.report_descriptor = make_compx_vendor_descriptor();
+    transport->nodes.push_back(vendor_node);
+    return transport;
+}
 
-        bool write_report(const std::vector<uint8_t>& report, std::string& error) override {
-            if (report.size() >= 2) {
-                sink_.push_back(report[1]);
-            }
-            return inner_.write_report(report, error);
-        }
-
-        std::optional<std::vector<uint8_t>> read_report(int timeout_ms, std::string& error) override {
-            return inner_.read_report(timeout_ms, error);
-        }
-
-    private:
-        FakeHidSession inner_;
-        std::vector<uint8_t>& sink_;
-    };
-};
+DeviceSnapshot probe(const std::shared_ptr<FakeHidTransport>& mouse, DriverOptions options = {0, 10, 1}) {
+    return CompxDriver(mouse, options).probe_all_readonly().at(0);
+}
 
 void test_hid_descriptor_parser() {
     const auto vendor_desc = make_compx_vendor_descriptor();
@@ -273,9 +298,16 @@ void test_safety_guards_and_checksums() {
     // Write flash must be blocked in read-only mode, and blocked for out-of-range addresses.
     assert(!build_write_flash_packet(0x0000, {0x01, 0x54}, false).has_value());
     assert(!build_write_flash_packet(0x1F00, {0x01, 0x54}, true).has_value());
+    assert(!build_request_packet(kCmdWriteFlash, 0, {1, 0x54}, false));
+    assert(!build_request_packet(kCmdWriteFlash, 0x1F00, {1, 0x54}, true));
+    assert(!build_request_packet(kCmdWriteFlash, 0, {}, true));
+    assert(!build_write_flash_packet(0, {}, true));
+    assert(!build_request_packet(kCmdWriteFlash, 0xBF, {1, 0x54}, true));
+    assert(!build_write_flash_packet(0xBF, {1, 0x54}, true));
 
     const auto ok_write = build_write_flash_packet(0x0000, {0x01, 0x54}, true);
     assert(ok_write.has_value());
+    assert(ok_write == build_request_packet(kCmdWriteFlash, 0, {1, 0x54}, true));
     std::vector<uint8_t> echo(ok_write->begin(), ok_write->end());
     assert(verify_write_echo(*ok_write, echo));
     echo[6] ^= 1;
@@ -310,8 +342,7 @@ void test_paw3950_dpi_and_polling() {
 }
 
 void test_full_mock_readonly_probe_and_json() {
-    auto transport = std::make_shared<FakeHidTransport>();
-    transport->flash = make_sample_z2_max_flash();
+    auto transport = make_mouse();
 
     // Add both the standard mouse node (must be ignored) and the vendor config node (must be probed).
     HidDeviceNode std_mouse;
@@ -321,14 +352,12 @@ void test_full_mock_readonly_probe_and_json() {
     std_mouse.accessible = true;
     std_mouse.report_descriptor = make_standard_mouse_descriptor();
 
-    HidDeviceNode vendor_node;
-    vendor_node.path = "/dev/hidraw1";
-    vendor_node.vendor_id = kVendorId;
-    vendor_node.product_id = 0xF517;
-    vendor_node.accessible = true;
-    vendor_node.report_descriptor = make_compx_vendor_descriptor();
-
-    transport->nodes = {std_mouse, vendor_node};
+    transport->nodes.insert(transport->nodes.begin(), std_mouse);
+    auto invalid_node = std_mouse;
+    invalid_node.path = "/dev/hidraw2";
+    invalid_node.report_descriptor = {0x06, 0x02, 0xFF, 0x09, 0x02, 0xA1, 0x01,
+                                      0x75, 0x08, 0x95, 0x10, 0x81, 0x02, 0xC0};
+    transport->nodes.push_back(invalid_node);
 
     DriverOptions opts;
     opts.inter_packet_delay_ms = 0;
@@ -338,9 +367,12 @@ void test_full_mock_readonly_probe_and_json() {
     CompxDriver driver(transport, opts);
     const auto snaps = driver.probe_all_readonly();
     assert(snaps.size() == 1);
+    assert(std::count(transport->recorded_commands.begin(), transport->recorded_commands.end(),
+                      kCmdHandshake) == 1);
 
     const auto& d = snaps[0];
     assert(d.link_state == LinkState::Online);
+    assert(d.complete());
     assert(d.read_only_enforced);
     assert(d.identity.model_name == "ZAOPIN Z2 Max");
     assert(d.identity.sensor_name == "PAW3950");
@@ -386,6 +418,163 @@ void test_full_mock_readonly_probe_and_json() {
     assert(json.find("\"sleep_timer_sec\": 60") != std::string::npos);
 }
 
+void test_flash_reply_matching() {
+    auto mouse = make_mouse();
+    Packet first{};
+    mouse->filter = [&](auto& inbox) {
+        const auto packet = inbox.back();
+        if (packet[1] != kCmdReadFlash) return;
+        if (packet[4] == 0) first = packet;
+        if (packet[4] == 0x50) inbox.push_front(first);
+        if (packet[4] == 0xBE) {
+            first[4] = 0xBE; // Right address, wrong length.
+            inbox.push_front(first);
+        }
+    };
+    const auto valid = probe(mouse);
+    assert(valid.complete());
+    assert(valid.settings.led.dpi_led_speed == 3);
+    assert(valid.settings.raw_config_flash == mouse->flash);
+
+    mouse->filter = [](auto& inbox) {
+        auto& packet = inbox.back();
+        if (packet[1] == kCmdReadFlash && packet[4] == 0x50) packet[4] = 0;
+    };
+    const auto partial = probe(mouse);
+    assert(!partial.complete());
+    assert(partial.settings.raw_config_flash.size() == 0x50);
+    assert(partial.status_detail == "flash_read_unavailable");
+    assert(mouse->driver_status.empty());
+}
+
+void test_identity_and_connection() {
+    auto mouse = make_mouse();
+    mouse->filter = [](auto& inbox) {
+        if (inbox.back()[1] == kCmdHandshake) {
+            inbox.back()[10] = 2;
+            inbox.back()[11] = 76;
+        }
+    };
+    const auto unknown = probe(mouse);
+    assert(unknown.link_state == LinkState::ProtocolMismatch);
+    assert(!unknown.identity.exact_model_verified);
+    assert(mouse->recorded_commands == std::vector<uint8_t>{kCmdHandshake});
+
+    mouse = make_mouse();
+    mouse->filter = [](auto& inbox) {
+        if (inbox.back()[1] == kCmdMouseOnline) inbox.back()[6] = 0;
+    };
+    assert(probe(mouse).link_state == LinkState::Sleeping);
+    assert(mouse->recorded_commands.size() == 2);
+
+    mouse = make_mouse();
+    mouse->nodes[0].product_id = 0xF526;
+    mouse->fail_write_on = kCmdMouseOnline;
+    mouse->filter = [](auto& inbox) {
+        if (inbox.back()[1] == kCmdHandshake) inbox.back()[12] = 3;
+    };
+    const auto wired = probe(mouse);
+    assert(wired.complete());
+    assert(wired.identity.connection_mode == ConnectionMode::Wired8K);
+    assert(wired.identity.receiver_firmware.empty());
+}
+
+void test_unavailable_fields() {
+    auto mouse = make_mouse();
+    mouse->flash.assign(kCoreFlashBytes, 0);
+    const auto empty = probe(mouse);
+    assert(!empty.complete());
+    assert(empty.settings.raw_config_flash == mouse->flash);
+    assert(empty.settings.dpi_stages.empty());
+    assert(!empty.settings.active_dpi_stage);
+    assert(empty.settings.buttons[0].action_code.empty());
+
+    mouse->flash = make_sample_z2_max_flash();
+    write_pair(mouse->flash, 0x04, 7);
+    const auto bad_index = probe(mouse);
+    assert(!bad_index.settings.active_dpi_stage);
+    assert(bad_index.settings.invalid_field_checksums == 0);
+    assert(bad_index.warnings == std::vector<std::string>{"invalid_active_dpi_stage"});
+
+    mouse->flash = make_sample_z2_max_flash();
+    mouse->flash[0x0C] ^= 1;
+    const auto corrupt = probe(mouse);
+    assert(!corrupt.settings.dpi_stages[0].has_dpi());
+    assert(corrupt.settings.dpi_stages[0].color_checksum_ok);
+    assert(corrupt.settings.dpi_stages[1].has_dpi());
+    assert(corrupt.settings.invalid_field_checksums == 1);
+
+    mouse->filter = [](auto& inbox) {
+        if (inbox.back()[1] == kCmdHandshake) inbox.back()[11] = 9;
+    };
+    write_quad(mouse->flash, 0x0C, 18, 18, 0);
+    write_quad(mouse->flash, 0x10, 9, 9, 0);
+    const auto z11 = probe(mouse);
+    assert(z11.settings.invalid_field_checksums == 0);
+    assert(!z11.settings.dpi_stages[0].has_dpi());
+    assert(!z11.settings.dpi_stages[1].has_dpi());
+    assert(z11.warnings == std::vector<std::string>{"paw3311_dpi_unavailable"});
+}
+
+void test_transport_errors_and_cancellation() {
+    auto mouse = make_mouse();
+    mouse->fail_read_on = kCmdHandshake;
+    const auto disconnected = probe(mouse, {0, 100, 3});
+    assert(disconnected.link_state == LinkState::Error);
+    assert(disconnected.status_detail == "read failed");
+    assert(mouse->reads == 1 && mouse->recorded_commands.size() == 1);
+
+    mouse = make_mouse();
+    mouse->fail_write_on = kCmdBattery;
+    const auto lost = probe(mouse, {0, 100, 3});
+    assert(lost.link_state == LinkState::Error);
+    assert(lost.status_detail == "write failed");
+    assert(mouse->recorded_commands.size() == 3);
+
+    mouse = make_mouse();
+    std::stop_source stop;
+    mouse->filter = [&](auto& inbox) {
+        if (inbox.back()[1] == kCmdBattery) stop.request_stop();
+    };
+    const auto cancelled = probe(mouse, {0, 100, 3, stop.get_token()});
+    assert(cancelled.status_detail == "probe_cancelled");
+    assert(mouse->reads == 2 && mouse->recorded_commands.size() == 3);
+}
+
+void test_temporary_driver_status() {
+    enum Scenario { success, lost_on, lost_off, no_flash, cancel };
+    for (const auto scenario : {success, lost_on, lost_off, no_flash, cancel}) {
+        auto mouse = make_mouse();
+        std::stop_source stop;
+        mouse->filter = [&](auto& inbox) {
+            const auto packet = inbox.back();
+            if (packet[1] == kCmdReadFlash) {
+                if (mouse->driver_status.empty() || scenario == no_flash) {
+                    inbox.clear();
+                } else if (scenario == cancel) {
+                    stop.request_stop();
+                }
+            }
+            if (packet[1] == kCmdPcDriverStatus) {
+                if (scenario == lost_off && packet[6] == 0) inbox.clear();
+                if (scenario == lost_on && packet[6] == 1) inbox.back()[6] = 0;
+            }
+        };
+        const auto result = probe(mouse, {0, 10, 1, stop.get_token()});
+        assert((mouse->driver_status == std::vector<uint8_t>{1, 0}));
+        assert(result.complete() == (scenario == success));
+        if (scenario == lost_off) {
+            assert(result.settings.raw_config_flash == mouse->flash);
+            assert(result.warnings == std::vector<std::string>{"driver_deactivation_unconfirmed"});
+        }
+        if (scenario == lost_on) {
+            assert(result.settings.raw_config_flash.empty());
+            assert(result.warnings.at(0) == "driver_activation_unconfirmed");
+        }
+        if (scenario == cancel) assert(result.status_detail == "probe_cancelled");
+    }
+}
+
 void test_permission_denied_reporting() {
     auto transport = std::make_shared<FakeHidTransport>();
     HidDeviceNode denied_node;
@@ -401,7 +590,8 @@ void test_permission_denied_reporting() {
     const auto snaps = driver.probe_all_readonly();
     assert(snaps.size() == 1);
     assert(snaps[0].link_state == LinkState::PermissionDenied);
-    assert(snaps[0].identity.model_name == "ZAOPIN Z2 Max");
+    assert(!snaps[0].identity.exact_model_verified);
+    assert(snaps[0].identity.model_name == "CompX / ZAOPIN Mouse");
 }
 
 } // namespace
@@ -411,6 +601,11 @@ int main() {
     test_safety_guards_and_checksums();
     test_paw3950_dpi_and_polling();
     test_full_mock_readonly_probe_and_json();
+    test_flash_reply_matching();
+    test_identity_and_connection();
+    test_unavailable_fields();
+    test_transport_errors_and_cancellation();
+    test_temporary_driver_status();
     test_permission_denied_reporting();
     std::cout << "All GearTune C++20 core & protocol tests passed!\n";
     return 0;

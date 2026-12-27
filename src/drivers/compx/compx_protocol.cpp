@@ -24,7 +24,7 @@ bool is_safe_flash_write_range(uint16_t addr, size_t len) {
     }
     const uint32_t end = static_cast<uint32_t>(addr) + static_cast<uint32_t>(len);
     // Allow only documented user-settings, shortcut, and macro regions.
-    const bool in_core = (end <= 0x00C0);
+    const bool in_core = (end <= kCoreFlashBytes);
     const bool in_shortcuts = (addr >= 0x0100 && end <= 0x0300);
     const bool in_macros = (addr >= 0x0300 && end <= 0x1B00);
     return in_core || in_shortcuts || in_macros;
@@ -90,11 +90,19 @@ uint8_t compute_packet_checksum(const Packet& packet) {
     return static_cast<uint8_t>(kChecksumTarget - sum);
 }
 
-bool validate_reply_packet(const std::vector<uint8_t>& raw, uint8_t expected_cmd) {
+bool validate_reply_packet(const std::vector<uint8_t>& raw, const Packet& request) {
     if (raw.size() != kPacketSize) {
         return false;
     }
-    if (raw[0] != kReportId || raw[1] != expected_cmd || raw[2] != 0 || raw[5] > 10) {
+    if (raw[0] != kReportId || raw[1] != request[1] || raw[2] != 0 || raw[5] > 10) {
+        return false;
+    }
+    // A delayed reply to a previous chunk can have a perfectly valid checksum.
+    if (request[1] == kCmdReadFlash &&
+        (raw[3] != request[3] || raw[4] != request[4] || raw[5] != request[5])) {
+        return false;
+    }
+    if (request[1] == kCmdPcDriverStatus && !verify_write_echo(request, raw)) {
         return false;
     }
     uint8_t sum = 0;
@@ -111,7 +119,11 @@ std::optional<Packet> build_request_packet(uint8_t cmd,
     if (is_command_forbidden(cmd)) {
         return std::nullopt;
     }
-    if (!allow_writes && !is_command_readonly(cmd)) {
+    if (cmd == kCmdWriteFlash) {
+        if (!allow_writes || !is_safe_flash_write_range(addr, data.size())) {
+            return std::nullopt;
+        }
+    } else if (!is_command_readonly(cmd)) {
         return std::nullopt;
     }
     if (data.size() > 10) {
@@ -159,10 +171,7 @@ std::optional<Packet> build_read_flash_packet(uint16_t addr, uint8_t len) {
 std::optional<Packet> build_write_flash_packet(uint16_t addr,
                                                const std::vector<uint8_t>& data,
                                                bool allow_writes) {
-    if (!allow_writes || !is_safe_flash_write_range(addr, data.size())) {
-        return std::nullopt;
-    }
-    return build_request_packet(kCmdWriteFlash, addr, data, true);
+    return build_request_packet(kCmdWriteFlash, addr, data, allow_writes);
 }
 
 bool verify_write_echo(const Packet& sent, const std::vector<uint8_t>& received) {
@@ -186,10 +195,6 @@ std::optional<ModelCatalogEntry> lookup_zaopin_model(uint8_t cid, uint8_t mid) {
     return std::nullopt;
 }
 
-bool is_zaopin_z2_max(uint16_t product_id, uint8_t cid, uint8_t mid) {
-    return product_id == 0xF517 || (cid == 7 && mid == 5);
-}
-
 ConnectionMode decode_connection_mode(uint8_t device_type_code) {
     switch (device_type_code) {
     case 0: return ConnectionMode::Wireless1K;
@@ -204,9 +209,10 @@ ConnectionMode decode_connection_mode(uint8_t device_type_code) {
     }
 }
 
-std::string format_firmware_version(uint8_t hi, uint8_t lo) {
+std::string format_firmware_version(uint8_t hi, uint8_t lo, int base) {
     std::ostringstream out;
-    out << static_cast<int>(hi) << '.' << std::setw(2) << std::setfill('0') << static_cast<int>(lo);
+    out << std::setbase(base) << static_cast<int>(hi) << '.'
+        << std::setw(2) << std::setfill('0') << static_cast<int>(lo);
     return out.str();
 }
 
@@ -364,15 +370,15 @@ MouseSettingsSnapshot decode_core_flash(const std::vector<uint8_t>& flash, bool 
             out.dpi_stage_count = static_cast<int>(*stage_count);
         }
     }
-    if (auto active_stage = read_pair(0x04)) {
+    const int stages_to_decode = out.dpi_stage_count.value_or(0);
+    if (auto active_stage = read_pair(0x04); active_stage && *active_stage < stages_to_decode) {
         out.active_dpi_stage = static_cast<int>(*active_stage);
     }
     if (auto lod = read_pair(0x0A)) {
         out.lod_code = static_cast<int>(*lod);
     }
 
-    const int stages_to_decode = out.dpi_stage_count.value_or(6);
-    for (int i = 0; i < stages_to_decode && i < 8; ++i) {
+    for (int i = 0; i < stages_to_decode; ++i) {
         DpiStage stage;
         stage.index = i;
         const size_t dpi_off = 0x0C + static_cast<size_t>(i) * 4;
@@ -380,9 +386,11 @@ MouseSettingsSnapshot decode_core_flash(const std::vector<uint8_t>& flash, bool 
 
         if (paw3950_dpi) {
             const DecodedDpi d = decode_paw3950_dpi(&flash[dpi_off]);
-            stage.x_dpi = d.x_dpi;
-            stage.y_dpi = d.y_dpi;
             stage.dpi_checksum_ok = d.checksum_ok;
+            if (d.checksum_ok) {
+                stage.x_dpi = d.x_dpi;
+                stage.y_dpi = d.y_dpi;
+            }
         } else {
             stage.dpi_checksum_ok = verify_group_checksum(&flash[dpi_off], 4);
         }
@@ -392,11 +400,11 @@ MouseSettingsSnapshot decode_core_flash(const std::vector<uint8_t>& flash, bool 
             ++out.invalid_field_checksums;
         }
 
-        stage.r = flash[col_off];
-        stage.g = flash[col_off + 1];
-        stage.b = flash[col_off + 2];
         stage.color_checksum_ok = verify_group_checksum(&flash[col_off], 4);
         if (stage.color_checksum_ok) {
+            stage.r = flash[col_off];
+            stage.g = flash[col_off + 1];
+            stage.b = flash[col_off + 2];
             ++out.valid_field_checksums;
         } else {
             ++out.invalid_field_checksums;
@@ -419,8 +427,11 @@ MouseSettingsSnapshot decode_core_flash(const std::vector<uint8_t>& flash, bool 
         binding.param1 = flash[off + 1];
         binding.param2 = flash[off + 2];
         binding.checksum_ok = verify_group_checksum(&flash[off], 4);
-        binding.action_code = describe_button_action(binding.type, binding.param1, binding.param2);
         if (binding.checksum_ok) {
+            // NOTE: PAW3311 uses a sensor-specific DPI table, including for DPI lock.
+            if (paw3950_dpi || binding.type != 10) {
+                binding.action_code = describe_button_action(binding.type, binding.param1, binding.param2);
+            }
             ++out.valid_field_checksums;
         } else {
             ++out.invalid_field_checksums;

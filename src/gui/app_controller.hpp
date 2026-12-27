@@ -6,7 +6,6 @@
 #include <QObject>
 #include <QString>
 #include <QVariantList>
-#include <atomic>
 #include <thread>
 #include <vector>
 
@@ -20,6 +19,8 @@ class AppController final : public QObject {
     Q_PROPERTY(bool permissionDenied READ permissionDenied NOTIFY stateChanged)
     Q_PROPERTY(bool mouseSleeping READ mouseSleeping NOTIFY stateChanged)
     Q_PROPERTY(bool deviceOnline READ deviceOnline NOTIFY stateChanged)
+    Q_PROPERTY(bool backupComplete READ backupComplete NOTIFY stateChanged)
+    Q_PROPERTY(QString warningKey READ warningKey NOTIFY stateChanged)
     Q_PROPERTY(bool readOnlyMode READ readOnlyMode CONSTANT)
 
     Q_PROPERTY(QString modelName READ modelName NOTIFY stateChanged)
@@ -33,7 +34,7 @@ class AppController final : public QObject {
 
     Q_PROPERTY(int batteryPercent READ batteryPercent NOTIFY stateChanged)
     Q_PROPERTY(bool batteryKnown READ batteryKnown NOTIFY stateChanged)
-    Q_PROPERTY(bool batteryCharging READ batteryCharging NOTIFY stateChanged)
+    Q_PROPERTY(int batteryChargingState READ batteryChargingState NOTIFY stateChanged)
     Q_PROPERTY(int batteryVoltageMv READ batteryVoltageMv NOTIFY stateChanged)
 
     Q_PROPERTY(int pollingRateHz READ pollingRateHz NOTIFY stateChanged)
@@ -45,6 +46,7 @@ class AppController final : public QObject {
     Q_PROPERTY(QString sensorModeCode READ sensorModeCode NOTIFY stateChanged)
 
     Q_PROPERTY(int sleepTimerSec READ sleepTimerSec NOTIFY stateChanged)
+    Q_PROPERTY(int peakTimeoutState READ peakTimeoutState NOTIFY stateChanged)
     Q_PROPERTY(int peakTimeoutSec READ peakTimeoutSec NOTIFY stateChanged)
     Q_PROPERTY(int longRangeState READ longRangeState NOTIFY stateChanged)
     Q_PROPERTY(int dpiLedEnabledState READ dpiLedEnabledState NOTIFY stateChanged)
@@ -57,19 +59,22 @@ class AppController final : public QObject {
 
     Q_PROPERTY(QString languagePreference READ languagePreference WRITE setLanguagePreference NOTIFY localeChanged)
     Q_PROPERTY(int localeRevision READ localeRevision NOTIFY localeChanged)
+    Q_PROPERTY(bool themeSupported READ themeSupported CONSTANT)
     Q_PROPERTY(QString themePreference READ themePreference WRITE setThemePreference NOTIFY themeChanged)
     Q_PROPERTY(QString statusMessage READ statusMessage NOTIFY statusMessageChanged)
+    Q_PROPERTY(bool statusError READ statusError NOTIFY statusMessageChanged)
     Q_PROPERTY(QString udevInstallCommand READ udevInstallCommand CONSTANT)
 
 public:
     explicit AppController(QObject* parent = nullptr);
-    ~AppController() override;
 
     bool busy() const { return busy_; }
     bool hasDevice() const { return !snapshots_.empty(); }
     bool permissionDenied() const;
     bool mouseSleeping() const;
     bool deviceOnline() const;
+    bool backupComplete() const { return has_complete_backup(snapshots_); }
+    QString warningKey() const;
     bool readOnlyMode() const { return true; }
 
     QString modelName() const;
@@ -83,7 +88,7 @@ public:
 
     int batteryPercent() const;
     bool batteryKnown() const;
-    bool batteryCharging() const;
+    int batteryChargingState() const;
     int batteryVoltageMv() const;
 
     int pollingRateHz() const;
@@ -95,6 +100,7 @@ public:
     QString sensorModeCode() const;
 
     int sleepTimerSec() const;
+    int peakTimeoutState() const;
     int peakTimeoutSec() const;
     int longRangeState() const;
     int dpiLedEnabledState() const;
@@ -109,15 +115,17 @@ public:
     void setLanguagePreference(const QString& pref);
     int localeRevision() const { return locale_revision_; }
 
+    bool themeSupported() const { return QT_VERSION >= QT_VERSION_CHECK(6, 8, 0); }
     QString themePreference() const { return theme_preference_; }
     void setThemePreference(const QString& pref);
 
-    QString statusMessage() const { return status_message_; }
+    QString statusMessage() const { return trKey(status_key_); }
+    bool statusError() const { return status_error_; }
     QString udevInstallCommand() const;
 
     Q_INVOKABLE QString trKey(const QString& key) const;
     Q_INVOKABLE void refreshDevices();
-    Q_INVOKABLE bool exportDiagnosticJson(const QString& fileUrlOrPath);
+    Q_INVOKABLE bool exportDiagnosticJson(const QString& fileUrlOrPath, bool allowIncomplete = false);
     Q_INVOKABLE void copyUdevCommand();
 
 signals:
@@ -129,17 +137,17 @@ signals:
 private:
     const DeviceSnapshot* primary() const;
     void applyTheme(const QString& pref);
-    void setStatusMessage(const QString& msg);
+    void setStatusMessage(const QString& key, bool error = false);
 
     LocaleCatalog catalog_;
     int locale_revision_ = 0;
     QString theme_preference_ = QStringLiteral("system");
-    QString status_message_;
+    QString status_key_;
+    bool status_error_ = false;
     bool busy_ = false;
-    std::atomic<bool> probe_running_{false};
-    std::atomic<bool> shutting_down_{false};
-    std::thread probe_thread_;
+    bool probe_failed_ = false;
     std::vector<DeviceSnapshot> snapshots_;
+    std::jthread probe_thread_;
 };
 
 } // namespace geartune::gui

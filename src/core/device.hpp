@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -43,6 +45,8 @@ struct DpiStage {
     uint8_t b = 0;
     bool dpi_checksum_ok = false;
     bool color_checksum_ok = false;
+
+    bool has_dpi() const { return dpi_checksum_ok && x_dpi > 0 && y_dpi > 0; }
 };
 
 struct ButtonBinding {
@@ -92,6 +96,7 @@ struct MouseSettingsSnapshot {
     std::vector<ButtonBinding> buttons;
 
     // Raw read-only flash block [0x0000..0x00BF] for hardware verification and backups.
+    static constexpr std::size_t core_flash_bytes = 0xC0;
     std::vector<uint8_t> raw_config_flash;
     int valid_field_checksums = 0;
     int invalid_field_checksums = 0;
@@ -122,7 +127,19 @@ struct DeviceSnapshot {
     MouseSettingsSnapshot settings;
     std::string status_detail;
     std::vector<std::string> warnings;
+
+    bool complete() const {
+        return link_state == LinkState::Online && identity.exact_model_verified &&
+               settings.raw_config_flash.size() == MouseSettingsSnapshot::core_flash_bytes &&
+               settings.valid_field_checksums > 0 && settings.invalid_field_checksums == 0 &&
+               warnings.empty();
+    }
 };
+
+inline bool has_complete_backup(const std::vector<DeviceSnapshot>& snapshots) {
+    return !snapshots.empty() && std::all_of(snapshots.begin(), snapshots.end(),
+                                            [](const auto& device) { return device.complete(); });
+}
 
 class DeviceDriver {
 public:

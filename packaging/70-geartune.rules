@@ -1,0 +1,14 @@
+# GearTune: grant hidraw access only to the active local desktop session, never world-writable.
+# Install before systemd's 73-seat-late.rules, then unplug and replug your receiver/mouse:
+#   sudo install -Dm644 packaging/70-geartune.rules /etc/udev/rules.d/70-geartune.rules
+#   sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw
+
+# CompX 2.4 GHz receivers and dual-mode mice (ZAOPIN Z2 Max & compatible CompX models).
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3554", ATTRS{idProduct}=="f517", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3554", ATTRS{idProduct}=="f524", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3554", ATTRS{idProduct}=="f50d", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3554", ATTRS{idProduct}=="f527", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3554", ATTRS{idProduct}=="f526", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3554", ATTRS{idProduct}=="f50f", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3554", ATTRS{idProduct}=="f511", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3554", ATTRS{idProduct}=="f5d5", TAG+="uaccess"

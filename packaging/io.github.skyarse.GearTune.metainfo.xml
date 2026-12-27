@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.skyarse.GearTune</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>GearTune</name>
+  <name xml:lang="ru">GearTune</name>
+  <summary>Configure wireless mice and peripherals natively on Linux</summary>
+  <summary xml:lang="ru">Настройка беспроводных мышей и периферии на Linux без Windows и браузера</summary>
+  <developer id="io.github.skyarse">
+    <name>skyarse</name>
+  </developer>
+  <description>
+    <p>GearTune is a native KDE Plasma (Qt 6 / Kirigami) configurator for wireless gaming mice and peripherals on Linux. Stage 1 provides safe read-only diagnostics and backup export for ZAOPIN Z2 Max (CompX / PAW3950) with hardware safety guards that permanently block firmware flashing and receiver re-pairing.</p>
+    <p xml:lang="ru">GearTune — нативный настройщик беспроводных мышей и периферии под KDE Plasma (Qt 6 / Kirigami) для Linux. Первый этап обеспечивает безопасное чтение настроек и сохранение диагностического бэкапа для ZAOPIN Z2 Max (CompX / PAW3950) с аппаратной блокировкой опасных команд прошивки и перепривязки радиомодуля.</p>
+  </description>
+  <launchable type="desktop-id">io.github.skyarse.GearTune.desktop</launchable>
+  <url type="homepage">https://github.com/skyarse/GearTune</url>
+  <url type="bugtracker">https://github.com/skyarse/GearTune/issues</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-27"/>
+  </releases>
+</component>

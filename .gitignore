@@ -1,0 +1,6 @@
+build/
+*.flatpak
+geartune-probe
+geartune_tests
+*-probe.json
+*-backup.json

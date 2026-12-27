@@ -1,0 +1,116 @@
+name: Build and test Flatpak
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build and Flatpak dependencies
+        run: |
+          mirrors=/etc/apt/apt-mirrors.txt
+          if [[ -f "$mirrors" ]]; then
+            sudo sed -Ei 's#https?://[a-z0-9-]+\.ec2\.archive\.ubuntu\.com/ubuntu/?#https://archive.ubuntu.com/ubuntu/#g' "$mirrors"
+          fi
+          sudo apt-get update
+          sudo apt-get install -y \
+            appstream \
+            build-essential \
+            cmake \
+            desktop-file-utils \
+            flatpak \
+            flatpak-builder \
+            libgl1-mesa-dev \
+            libxkbcommon-dev \
+            ninja-build \
+            qt6-base-dev \
+            qt6-declarative-dev
+
+      - name: Configure, build, and run C++20 unit tests
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGEARTUNE_BUILD_GUI=ON -DGEARTUNE_BUILD_TESTS=ON
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+          ./build/geartune --version
+          ./build/geartune-probe --json | python3 -m json.tool > /dev/null
+          ./build/geartune --probe --json | python3 -m json.tool > /dev/null
+
+      - name: Validate locales and metadata
+        run: |
+          desktop-file-validate packaging/io.github.skyarse.GearTune.desktop
+          appstreamcli validate --no-net packaging/io.github.skyarse.GearTune.metainfo.xml
+          python3 - <<'PY'
+          import json, pathlib, re
+          en = json.loads(pathlib.Path("locales/en.json").read_text(encoding="utf-8"))
+          ru = json.loads(pathlib.Path("locales/ru.json").read_text(encoding="utf-8"))
+          assert set(en.keys()) == set(ru.keys()), f"Locale mismatch: {set(en) ^ set(ru)}"
+          qml = pathlib.Path("qml/Main.qml").read_text(encoding="utf-8")
+          for key in re.findall(r'\bt\("([^"]+)"\)', qml):
+              assert key in en, f"Missing QML translation key: {key}"
+          PY
+
+      - name: Package and verify Flatpak
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^project(GearTune VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          channel=dev
+          bundle="GearTune-${version}-dev-x86_64.flatpak"
+          if [[ "${GITHUB_REF}" == refs/heads/main ]]; then
+            channel=stable
+            bundle="GearTune-${version}-x86_64.flatpak"
+          fi
+          mkdir -p dist
+          GEARTUNE_CHANNEL="$channel" GEARTUNE_VERSION="$version" \
+            bash packaging/build-flatpak.sh "$PWD/dist/$bundle"
+
+          flatpak --user install -y --no-deps --bundle "dist/$bundle"
+          app=io.github.skyarse.GearTune
+          flatpak --user info --show-ref "$app//$channel" | grep -Fx "app/$app/x86_64/$channel"
+          installed=$(flatpak --user info --show-location "$app//$channel")
+          test -x "$installed/files/bin/geartune"
+          test -x "$installed/files/bin/geartune-probe"
+          test -s "$installed/files/share/geartune/70-geartune.rules"
+          test -s "$installed/files/share/licenses/$app/LICENSE"
+          desktop-file-validate "$installed/export/share/applications/$app.desktop"
+
+          flatpak run --user --branch="$channel" "$app" --version
+          flatpak run --user --branch="$channel" "$app" --probe --json | python3 -m json.tool > /dev/null
+
+          (cd dist && sha256sum "$bundle" > SHA256SUMS && sha256sum --check SHA256SUMS)
+
+      - name: Upload verified Flatpak bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: geartune-x86_64-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  security:
+    needs: linux
+    permissions:
+      contents: read
+      security-events: write
+    uses: skyarse/ci-workflows/.github/workflows/trivy.yml@86c961aa96e76f0436680523042809db98ce19da # v1.0.1
+    with:
+      upload-sarif: ${{ github.event_name != 'pull_request' }}
+      flatpak-artifact: geartune-x86_64-${{ github.sha }}
+      sarif-category: geartune

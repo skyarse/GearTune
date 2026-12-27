@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=GearTune
+Name[ru]=GearTune
+Comment=Configure wireless mice and peripherals natively on Linux
+Comment[ru]=Настройка беспроводных мышей и периферии на Linux
+Exec=geartune
+Icon=io.github.skyarse.GearTune
+Terminal=false
+Categories=Utility;HardwareSettings;Settings;
+Keywords=mouse;dpi;polling;zaopin;wireless;peripheral;

@@ -135,9 +135,9 @@ QString AppController::checksumSummary() const {
     if (s.valid_field_checksums == 0 && s.invalid_field_checksums == 0) {
         return {};
     }
-    return QStringLiteral("%1 OK / %2 ERR")
+    return trKey(QStringLiteral("value.checksums"))
         .arg(s.valid_field_checksums)
-        .arg(s.invalid_field_checksums);
+        .arg(s.valid_field_checksums + s.invalid_field_checksums);
 }
 
 int AppController::batteryPercent() const {
@@ -270,6 +270,7 @@ void AppController::setLanguagePreference(const QString& pref) {
     settings.setValue(QStringLiteral("ui/language"), catalog_.language_preference());
     ++locale_revision_;
     emit localeChanged();
+    emit stateChanged();
     emit statusMessageChanged();
 }
 

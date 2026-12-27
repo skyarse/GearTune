@@ -4,10 +4,10 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
-#include <QQmlContext>
 #include <QQuickStyle>
 #include <QTimer>
 #include <QUrl>
+#include <QVariant>
 #include <iostream>
 #include <string>
 
@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
     geartune::gui::AppController controller;
 
     QQmlApplicationEngine engine;
-    engine.rootContext()->setContextProperty(QStringLiteral("appController"), &controller);
+    engine.setInitialProperties({{QStringLiteral("controller"), QVariant::fromValue(&controller)}});
     engine.load(QUrl(QStringLiteral("qrc:/geartune/qml/Main.qml")));
     if (engine.rootObjects().isEmpty()) {
         return 1;

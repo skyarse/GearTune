@@ -1,6 +1,12 @@
 <RCC>
     <qresource prefix="/geartune">
         <file>qml/Main.qml</file>
+        <file>qml/Glyph.qml</file>
+        <file>qml/ButtonDiagram.qml</file>
+        <file alias="qml/art/brand.svg">packaging/io.github.skyarse.GearTune.svg</file>
+        <file>qml/DeviceBanner.qml</file>
+        <file>qml/art/mouse.svg</file>
+        <file>qml/art/signal.svg</file>
         <file>locales/en.json</file>
         <file>locales/ru.json</file>
     </qresource>

@@ -53,6 +53,7 @@ struct ModelCatalogEntry {
     const char* sensor;
     bool supports_paw3950_dpi;
     bool exact_model_verified = true;
+    bool allow_driver_activation = true;
 };
 
 bool is_known_zaopin_pid(uint16_t product_id);
@@ -77,7 +78,8 @@ std::optional<Packet> build_write_flash_packet(uint16_t addr,
                                                bool allow_writes);
 bool verify_write_echo(const Packet& sent, const std::vector<uint8_t>& received);
 
-std::optional<ModelCatalogEntry> lookup_zaopin_model(uint8_t cid, uint8_t mid);
+bool matches_z2_max_8k(const DeviceIdentity& id);
+std::optional<ModelCatalogEntry> lookup_zaopin_model(const DeviceIdentity& id);
 ConnectionMode decode_connection_mode(uint8_t device_type_code);
 std::string format_firmware_version(uint8_t hi, uint8_t lo, int base);
 

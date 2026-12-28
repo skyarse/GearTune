@@ -121,20 +121,10 @@ std::optional<DpiConfig> editable_dpi(const DeviceSnapshot& snapshot) {
     const auto& id = snapshot.identity;
     const auto& settings = snapshot.settings;
     if (snapshot.link_state != LinkState::Online || !snapshot.read_only_enforced ||
-        id.driver_id != "compx_zaopin" || id.vendor_id != kVendorId || id.product_id != 0xF517 ||
-        id.hidraw_path.empty() || id.connection_mode != ConnectionMode::Wireless8K ||
-        id.device_type_code != 5 || id.cid != 7 || id.sensor_name != "PAW3950" ||
+        id.driver_id != "compx_zaopin" || id.hidraw_path.empty() || !matches_z2_max_8k(id) ||
+        !id.exact_model_verified || id.sensor_name != "PAW3950" || !snapshot.warnings.empty() ||
         !settings.active_profile || settings.raw_config_flash.size() != kCoreFlashBytes ||
         settings.invalid_field_checksums != 0 || settings.valid_field_checksums <= 0) {
-        return std::nullopt;
-    }
-
-    // The vendor confirms MID 14's DPI format but not its retail name.
-    // This exception is limited to DPI and never changes backup eligibility.
-    const bool z2_max = id.mid == 5 && id.exact_model_verified && snapshot.warnings.empty();
-    const bool mid14 = id.mid == 14 && !id.exact_model_verified && snapshot.warnings.size() == 1 &&
-                       snapshot.warnings.front() == "exact_model_unconfirmed";
-    if (!z2_max && !mid14) {
         return std::nullopt;
     }
 
@@ -393,7 +383,7 @@ DeviceSnapshot CompxDriver::probe_node_readonly(const HidDeviceNode& node, HidSe
         return snap;
     }
 
-    const auto known = lookup_zaopin_model(cid, mid);
+    const auto known = lookup_zaopin_model(snap.identity);
     if (!known) {
         snap.identity.model_name = "Unknown CompX Device (CID " + std::to_string(cid) +
                                    ", MID " + std::to_string(mid) + ")";
@@ -474,7 +464,7 @@ DeviceSnapshot CompxDriver::probe_node_readonly(const HidDeviceNode& node, HidSe
     // 5. Read-only core flash memory [0x0000..0x00BF].
     auto flash = read_core_flash_block(*session, options_, error);
     // A caller-supplied session is doing DPI verification. Do not change driver mode there.
-    if (opened && known->exact_model_verified && flash.empty() && error.empty() &&
+    if (opened && known->exact_model_verified && known->allow_driver_activation && flash.empty() && error.empty() &&
         !options_.stop_token.stop_requested()) {
         // Per hrtz protocol docs, some CompX mice require PC driver active (0x02=[1])
         // during readback and reset (0x02=[0]) immediately after.

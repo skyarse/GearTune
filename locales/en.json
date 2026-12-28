@@ -138,7 +138,6 @@
   "value.checksums": "%1 of %2 valid",
   "dpi.access": "DPI editing",
   "dpi.access_hint": "Only DPI can be changed. All other settings are read only.",
-  "dpi.limited": "The exact model is unknown. You can edit DPI and save a diagnostic report.",
   "dpi.edit": "Edit",
   "dpi.unavailable": "DPI editing needs one supported 8K receiver, a readable profile and valid DPI settings.",
   "dpi.title": "Edit DPI levels",

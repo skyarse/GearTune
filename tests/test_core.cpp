@@ -361,7 +361,7 @@ void test_paw3950_dpi_and_polling() {
     }
 }
 
-void test_full_mock_readonly_probe_and_json(uint8_t mid, const std::string& model, bool verified) {
+void test_full_mock_readonly_probe_and_json(uint8_t mid) {
     auto transport = make_mouse();
     transport->mid = mid;
 
@@ -393,13 +393,13 @@ void test_full_mock_readonly_probe_and_json(uint8_t mid, const std::string& mode
 
     const auto& d = snaps[0];
     assert(d.link_state == LinkState::Online);
-    assert(d.complete() == verified);
+    assert(d.complete() && d.warnings.empty());
     assert(d.read_only_enforced);
     assert(d.identity.cid == 7 && d.identity.mid == mid);
     assert(d.identity.device_type_code == 5);
-    assert(d.identity.model_name == model);
+    assert(d.identity.model_name == "ZAOPIN Z2 Max");
     assert(d.identity.sensor_name == "PAW3950");
-    assert(d.identity.exact_model_verified == verified);
+    assert(d.identity.exact_model_verified);
     assert(d.identity.connection_mode == ConnectionMode::Wireless8K);
     assert(d.identity.mouse_firmware == "2.17");
     assert(d.identity.receiver_firmware == "1.04");
@@ -438,14 +438,10 @@ void test_full_mock_readonly_probe_and_json(uint8_t mid, const std::string& mode
 
     const std::string json = snapshots_to_diagnostic_json(snaps);
     assert(json.find("\"mid\": " + std::to_string(mid) + ",") != std::string::npos);
-    if (verified) {
-        assert(json.find("\"backup_complete\": true") != std::string::npos);
-    } else {
-        assert(json.find("\"backup_complete\": false") != std::string::npos);
-        assert(json.find("\"exact_model_verified\": false") != std::string::npos);
-        assert(json.find("\"exact_model_unconfirmed\"") != std::string::npos);
-    }
-    assert(json.find("\"" + model + "\"") != std::string::npos);
+    assert(json.find("\"backup_complete\": true") != std::string::npos);
+    assert(json.find("\"exact_model_verified\": true") != std::string::npos);
+    assert(json.find("\"exact_model_unconfirmed\"") == std::string::npos);
+    assert(json.find("\"model_name\": \"ZAOPIN Z2 Max\"") != std::string::npos);
     assert(json.find("\"polling_rate_hz\": 8000") != std::string::npos);
     assert(json.find("\"sleep_timer_sec\": 60") != std::string::npos);
 }
@@ -480,7 +476,7 @@ void test_dpi_changes() {
 
         const auto six = probe(mouse);
         assert(editable_dpi(six) == full);
-        assert(six.complete() == (mid == 5));
+        assert(six.complete());
         mouse->flash_writes.clear();
         assert(driver.apply_dpi(six, {0, {{400, 400}}}) == DpiWriteResult::Success);
         assert((mouse->flash_writes == std::vector<uint16_t>{0x04, 0x02}));
@@ -532,6 +528,10 @@ void test_dpi_rejections() {
     });
 
     auto unsafe = initial;
+    unsafe.identity.exact_model_verified = false;
+    unsafe.warnings = {"exact_model_unconfirmed"};
+    assert(!editable_dpi(unsafe));
+    unsafe = initial;
     unsafe.settings.raw_config_flash[0x0C] ^= 1;
     assert(!editable_dpi(unsafe));
     unsafe = initial;
@@ -622,6 +622,8 @@ void test_identity_and_connection() {
     check_unknown(2, 76);
     check_unknown(2, 14);
     check_unknown(7, 76);
+    check_unknown(7, 15);
+    check_unknown(7, 16);
 
     auto mouse = make_mouse();
     mouse->filter = [](auto& inbox) {
@@ -640,6 +642,38 @@ void test_identity_and_connection() {
     assert(wired.complete());
     assert(wired.identity.connection_mode == ConnectionMode::Wired8K);
     assert(wired.identity.receiver_firmware.empty());
+}
+
+void test_mid14_receiver_scope() {
+    auto check_unconfirmed = [](uint16_t pid, uint8_t type) {
+        auto mouse = make_mouse();
+        mouse->nodes[0].product_id = pid;
+        mouse->mid = 14;
+        mouse->filter = [type](auto& inbox) {
+            if (inbox.back()[1] == kCmdHandshake) inbox.back()[12] = type;
+        };
+        const auto snapshot = probe(mouse);
+        assert(snapshot.link_state == LinkState::Online);
+        assert(snapshot.identity.model_name == "ZAOPIN (MID 14)");
+        assert(!snapshot.identity.exact_model_verified && !snapshot.complete());
+        assert(snapshot.warnings == std::vector<std::string>{"exact_model_unconfirmed"});
+        assert(!editable_dpi(snapshot));
+        const auto json = snapshots_to_diagnostic_json({snapshot});
+        assert(json.find("\"backup_complete\": false") != std::string::npos);
+        assert(json.find("\"exact_model_verified\": false") != std::string::npos);
+        assert(json.find("\"exact_model_unconfirmed\"") != std::string::npos);
+    };
+    check_unconfirmed(0xF524, 5);
+    check_unconfirmed(0xF517, 1);
+    check_unconfirmed(0xF526, 3);
+
+    auto mouse = make_mouse();
+    mouse->mid = 14;
+    mouse->flash[0x0C] ^= 1;
+    const auto corrupt = probe(mouse);
+    assert(corrupt.identity.exact_model_verified && !corrupt.complete());
+    assert(!editable_dpi(corrupt));
+    assert(corrupt.warnings == std::vector<std::string>{"some_flash_field_checksums_failed_verify_before_writes"});
 }
 
 void test_unavailable_fields() {
@@ -705,15 +739,16 @@ void test_transport_errors_and_cancellation() {
 }
 
 void test_temporary_driver_status() {
-    auto unconfirmed = make_mouse();
-    unconfirmed->mid = 14;
-    unconfirmed->filter = [](auto& inbox) {
+    auto mid14 = make_mouse();
+    mid14->mid = 14;
+    mid14->filter = [](auto& inbox) {
         if (inbox.back()[1] == kCmdReadFlash) inbox.clear();
     };
-    const auto partial = probe(unconfirmed);
+    const auto partial = probe(mid14);
+    assert(partial.identity.exact_model_verified);
     assert(partial.status_detail == "flash_read_unavailable");
     assert(partial.battery.percent == 84 && !partial.complete());
-    assert(unconfirmed->driver_status.empty());
+    assert(mid14->driver_status.empty());
 
     enum Scenario { success, lost_on, lost_off, no_flash, cancel };
     for (const auto scenario : {success, lost_on, lost_off, no_flash, cancel}) {
@@ -773,13 +808,14 @@ int main() {
     test_hid_descriptor_parser();
     test_safety_guards_and_checksums();
     test_paw3950_dpi_and_polling();
-    test_full_mock_readonly_probe_and_json(5, "ZAOPIN Z2 Max", true);
-    test_full_mock_readonly_probe_and_json(14, "ZAOPIN (MID 14)", false);
+    test_full_mock_readonly_probe_and_json(5);
+    test_full_mock_readonly_probe_and_json(14);
     test_dpi_changes();
     test_dpi_rejections();
     test_dpi_interrupted_write();
     test_flash_reply_matching();
     test_identity_and_connection();
+    test_mid14_receiver_scope();
     test_unavailable_fields();
     test_transport_errors_and_cancellation();
     test_temporary_driver_status();

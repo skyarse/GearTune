@@ -560,8 +560,7 @@ Controls.ApplicationWindow {
 
                 Notice {
                     visible: !root.controller.busy && root.controller.warningKey.length > 0 && root.currentSection !== 4
-                    message: root.t(root.controller.warningKey === "warning.exact_model_unconfirmed"
-                        && !root.controller.readOnlyMode ? "dpi.limited" : root.controller.warningKey)
+                    message: root.t(root.controller.warningKey)
                 }
                 Notice {
                     visible: root.controller.statusMessage.length > 0

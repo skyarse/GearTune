@@ -35,7 +35,7 @@ static void test_preferences() {
         const auto entries = QJsonDocument::fromJson(catalog.readAll()).object();
         for (const auto* key : {"nav.overview", "nav.performance", "nav.power", "nav.buttons", "nav.settings",
                                 "theme.system", "theme.light", "theme.dark", "warning.exact_model_unconfirmed",
-                                "dpi.title", "dpi.edit", "dpi.invalid", "dpi.saved", "dpi.write", "dpi.limited",
+                                "dpi.title", "dpi.edit", "dpi.invalid", "dpi.saved", "dpi.write",
                                 "btn.act.scroll_left", "btn.act.scroll_right", "btn.act.scroll_up", "btn.act.scroll_down"}) {
             const auto label = entries.value(key).toString();
             assert(!label.trimmed().isEmpty() && label != key && restored.trKey(key) == label);

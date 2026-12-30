@@ -70,7 +70,9 @@ bool AppController::deviceOnline() const {
 
 QString AppController::warningKey() const {
     for (const char* warning : {"driver_deactivation_unconfirmed", "driver_activation_unconfirmed",
-                                "flash_read_unavailable", "paw3311_dpi_unavailable"}) {
+                                "profile_unstable", "profile_unavailable", "profiles_unsupported",
+                                "flash_read_unavailable", "paw3311_dpi_unavailable",
+                                "exact_model_unconfirmed"}) {
         for (const auto& device : snapshots_) {
             if (std::ranges::find(device.warnings, warning) != device.warnings.end()) {
                 return QStringLiteral("warning.") + QString::fromLatin1(warning);
@@ -134,9 +136,9 @@ QString AppController::checksumSummary() const {
     if (s.valid_field_checksums == 0 && s.invalid_field_checksums == 0) {
         return {};
     }
-    return QStringLiteral("%1 OK / %2 ERR")
+    return trKey(QStringLiteral("value.checksums"))
         .arg(s.valid_field_checksums)
-        .arg(s.invalid_field_checksums);
+        .arg(s.valid_field_checksums + s.invalid_field_checksums);
 }
 
 int AppController::batteryPercent() const {
@@ -269,6 +271,7 @@ void AppController::setLanguagePreference(const QString& pref) {
     settings.setValue(QStringLiteral("ui/language"), catalog_.language_preference());
     ++locale_revision_;
     emit localeChanged();
+    emit stateChanged();
     emit statusMessageChanged();
 }
 
@@ -322,6 +325,10 @@ QString AppController::udevInstallCommand() const {
 
 QString AppController::trKey(const QString& key) const {
     return catalog_.translate(key);
+}
+
+void AppController::applyDpi(int, const QVariantList&) {
+    setStatusMessage(QStringLiteral("dpi.unavailable"), true);
 }
 
 void AppController::refreshDevices() {

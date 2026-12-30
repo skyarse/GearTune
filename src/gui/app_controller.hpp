@@ -125,6 +125,8 @@ public:
 
     Q_INVOKABLE QString trKey(const QString& key) const;
     Q_INVOKABLE void refreshDevices();
+    Q_INVOKABLE QVariantList dpiSlots() const { return {}; }
+    Q_INVOKABLE void applyDpi(int active, const QVariantList& stages);
     Q_INVOKABLE bool exportDiagnosticJson(const QString& fileUrlOrPath, bool allowIncomplete = false);
     Q_INVOKABLE void copyUdevCommand();
 

@@ -4,6 +4,7 @@
 #include "core/hid_transport.hpp"
 
 #include <memory>
+#include <optional>
 #include <stop_token>
 #include <vector>
 
@@ -16,6 +17,24 @@ struct DriverOptions {
     std::stop_token stop_token{};
 };
 
+struct DpiValue {
+    int x;
+    int y;
+    bool operator==(const DpiValue&) const = default;
+};
+
+struct DpiConfig {
+    int active = -1; // Zero-based index in stages.
+    std::vector<DpiValue> stages;
+    bool operator==(const DpiConfig&) const = default;
+};
+
+enum class DpiWriteResult { Invalid, Unsupported };
+
+// Valid slots also include any consecutive, previously configured hidden levels.
+std::vector<DpiValue> valid_dpi_slots(const DeviceSnapshot& snapshot);
+std::optional<DpiConfig> validated_dpi(const DeviceSnapshot& snapshot);
+
 class CompxDriver final : public DeviceDriver {
 public:
     explicit CompxDriver(std::shared_ptr<HidTransport> transport,
@@ -25,6 +44,7 @@ public:
     std::string display_name() const override { return "CompX / ZAOPIN"; }
 
     std::vector<DeviceSnapshot> probe_all_readonly() const override;
+    DpiWriteResult apply_dpi(const DeviceSnapshot& expected, const DpiConfig& requested) const;
 
 private:
     DeviceSnapshot probe_node_readonly(const HidDeviceNode& node) const;

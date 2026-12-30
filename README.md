@@ -2,13 +2,22 @@
 
 Native Linux configurator for wireless gaming mice and peripherals built with C++20 and Qt 6 / Kirigami for KDE Plasma (Wayland) and Flatpak.
 
-## Current Status (Stage 1 — Read-Only Hardware Verification)
+## Supported devices and diagnostics
 
-- **Supported first target:** ZAOPIN Z2 Max (CompX / Nordic nRF52840 / PixArt PAW3950, over 2.4 GHz receiver `3554:f517` or USB-C cable).
+- GearTune reads the ZAOPIN Z2 Max (CompX / PixArt PAW3950) over the 2.4 GHz receiver `3554:f517` or a USB-C cable.
+- The `dev` build recognizes CID 7, MID 14 as a ZAOPIN Z2 Max with the `3554:f517` 8K receiver (device type 5). Other connections for MID 14 retain read-only diagnostics until confirmed.
 - **Safe read-only readout:** identifies the mouse (`CID`/`MID`), connection mode, battery level, voltage, firmware versions, polling rate, DPI stages and colors, LOD, debounce time, Motion Sync, Ripple Control, Angle Snapping, sensor mode, sleep timer, peak performance timeout, LED settings, and button assignments without writing to flash memory.
 - **Diagnostic export:** JSON schema 2 includes `backup_complete`, the raw settings bytes and checksum results. A complete snapshot requires an identified, online mouse and a verified 192-byte settings block (`0x0000..0x00BF`) for every listed device. Macro and shortcut contents are outside that block. Unavailable DPI values, colors and button actions are `null`.
 - **Permanent radio safety guards:** firmware flashing (`0x0D`), receiver pairing (`0x05`/`0x06`), factory reset (`0x09`), USB identity changes (`0x0B`/`0x0C`), and test modes (`0x11`) are blocked at the protocol layer.
 - **Extensible driver architecture:** device protocols live behind a modular `DeviceDriver` interface so additional mice and headsets can be added without rewriting the UI.
+
+## Profiles and DPI
+
+DPI levels are read-only, including on the ZAOPIN Z2 Max 8K. The CompX flash write command targets whichever profile is active when the mouse receives it. A profile switch can redirect a change to the DPI value, level count or active level even after the last profile check. GearTune blocks this command.
+
+Keep the same profile active during a scan. GearTune checks the profile between chunks and compares two reads of the settings block. If the profile cannot be verified or the reads disagree, the report has `backup_complete: false`. Select **Refresh** to retry. An incomplete report can be saved to a new file without replacing an existing backup.
+
+Earlier development builds saved the original profile's levels under `dpi-history` in the application data directory. In Flatpak this is normally `~/.var/app/io.github.skyarse.GearTune/data/skyarse/GearTune/dpi-history/`. Check the recorded profile before using these values. They cannot restore a different profile affected by a switch.
 
 ## One-Time USB Access Rule on Fedora
 

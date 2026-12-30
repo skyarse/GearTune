@@ -16,6 +16,9 @@ constexpr ModelCatalogEntry kZaopinModels[] = {
     {7, 6, "ZAOPIN Z2 Mini Max", "PAW3950", true},
     {7, 9, "ZAOPIN Z11", "PAW3311", false},
     {7, 11, "ZAOPIN Z2", "PAW3395", true},
+    // MID 14 supports direct reads. Keep temporary PC driver mode disabled.
+    {.cid = 7, .mid = 14, .name = "ZAOPIN Z2 Max", .sensor = "PAW3950",
+     .supports_paw3950_dpi = true, .allow_driver_activation = false},
 };
 
 bool is_safe_flash_write_range(uint16_t addr, size_t len) {
@@ -50,6 +53,10 @@ bool is_known_zaopin_pid(uint16_t product_id) {
 
 bool is_command_forbidden(uint8_t cmd) {
     switch (cmd) {
+    // NOTE: 0x07 always targets the live profile. Keep it blocked until the
+    // device can guarantee a write to the requested profile.
+    case kCmdWriteFlash:
+    case kCmdSetProfile:
     case kCmdForbiddenPairing:
     case kCmdForbiddenPairingStatus:
     case kCmdForbiddenFactoryReset:
@@ -186,9 +193,20 @@ bool verify_write_echo(const Packet& sent, const std::vector<uint8_t>& received)
     return true;
 }
 
-std::optional<ModelCatalogEntry> lookup_zaopin_model(uint8_t cid, uint8_t mid) {
-    for (const auto& entry : kZaopinModels) {
-        if (entry.cid == cid && entry.mid == mid) {
+bool matches_z2_max_8k(const DeviceIdentity& id) {
+    return id.vendor_id == kVendorId && id.product_id == 0xF517 &&
+           id.device_type_code == 5 && id.connection_mode == ConnectionMode::Wireless8K &&
+           id.cid == 7 && (id.mid == 5 || id.mid == 14);
+}
+
+std::optional<ModelCatalogEntry> lookup_zaopin_model(const DeviceIdentity& id) {
+    for (auto entry : kZaopinModels) {
+        if (entry.cid == id.cid && entry.mid == id.mid) {
+            // MID 14 was identified as a Z2 Max only with the 8K receiver.
+            if (entry.mid == 14 && !matches_z2_max_8k(id)) {
+                entry.name = "ZAOPIN (MID 14)";
+                entry.exact_model_verified = false;
+            }
             return entry;
         }
     }

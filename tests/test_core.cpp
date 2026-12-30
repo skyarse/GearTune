@@ -301,6 +301,8 @@ void test_hid_descriptor_parser() {
 void test_safety_guards_and_checksums() {
     // Dangerous radio/DFU/identity commands must NEVER be built even with allow_writes=true.
     const uint8_t forbidden[] = {
+        kCmdWriteFlash,
+        kCmdSetProfile,
         kCmdForbiddenPairing,
         kCmdForbiddenPairingStatus,
         kCmdForbiddenFactoryReset,
@@ -315,7 +317,7 @@ void test_safety_guards_and_checksums() {
         assert(!build_request_packet(cmd, 0, {}, true).has_value());
     }
 
-    // Write flash must be blocked in read-only mode, and blocked for out-of-range addresses.
+    // The opt-in flag must not enable an unscoped write, even to a valid DPI field.
     assert(!build_write_flash_packet(0x0000, {0x01, 0x54}, false).has_value());
     assert(!build_write_flash_packet(0x1F00, {0x01, 0x54}, true).has_value());
     assert(!build_request_packet(kCmdWriteFlash, 0, {1, 0x54}, false));
@@ -325,13 +327,17 @@ void test_safety_guards_and_checksums() {
     assert(!build_request_packet(kCmdWriteFlash, 0xBF, {1, 0x54}, true));
     assert(!build_write_flash_packet(0xBF, {1, 0x54}, true));
 
-    const auto ok_write = build_write_flash_packet(0x0000, {0x01, 0x54}, true);
-    assert(ok_write.has_value());
-    assert(ok_write == build_request_packet(kCmdWriteFlash, 0, {1, 0x54}, true));
-    std::vector<uint8_t> echo(ok_write->begin(), ok_write->end());
-    assert(verify_write_echo(*ok_write, echo));
+    const auto dpi = encode_paw3950_dpi(650, 650).value();
+    assert(!build_write_flash_packet(0x10, {dpi.begin(), dpi.end()}, true));
+    assert(!build_request_packet(kCmdWriteFlash, 0x10, {dpi.begin(), dpi.end()}, true));
+    assert(!build_write_flash_packet(0x02, {2, 0x53}, true));
+    assert(!build_write_flash_packet(0x04, {1, 0x54}, true));
+
+    const auto status = build_request_packet(kCmdPcDriverStatus, 0, {1}).value();
+    std::vector<uint8_t> echo(status.begin(), status.end());
+    assert(verify_write_echo(status, echo));
     echo[6] ^= 1;
-    assert(!verify_write_echo(*ok_write, echo));
+    assert(!verify_write_echo(status, echo));
 
     // Verify battery query matches documented packet: 08 04 00 ... 00 49
     const auto bat_pkt = build_request_packet(kCmdBattery, 0, {}, false);
@@ -407,6 +413,7 @@ void test_full_mock_readonly_probe_and_json(uint8_t mid) {
     assert(d.battery.charging == false);
     assert(d.battery.voltage_mv == 4080);
 
+    assert(d.settings.active_profile == 0 && d.settings.profile_verified);
     assert(d.settings.polling_rate_hz == 8000);
     assert(d.settings.dpi_stage_count == 4);
     assert(d.settings.active_dpi_stage == 1);
@@ -446,46 +453,53 @@ void test_full_mock_readonly_probe_and_json(uint8_t mid) {
     assert(json.find("\"sleep_timer_sec\": 60") != std::string::npos);
 }
 
-void test_dpi_changes() {
-    for (uint8_t mid : {5, 14}) {
-        auto mouse = make_mouse();
-        mouse->mid = mid;
-        // Two previously configured but hidden stages, including their LED colors.
-        write_quad(mouse->flash, 0x1C, 7, 7, 0x12); // 800 on both axes with alternate firmware multipliers.
-        write_quad(mouse->flash, 0x20, 127, 127, 0);
-        write_quad(mouse->flash, 0x3C, 255, 128, 0);
-        write_quad(mouse->flash, 0x40, 0, 255, 255);
-        CompxDriver driver(mouse, {0, 10, 2});
-        const auto initial = probe(mouse);
-        assert(driver.apply_dpi(initial, editable_dpi(initial).value()) == DpiWriteResult::Success);
-        assert(mouse->flash_writes.empty());
+void test_dpi_writes_blocked(uint8_t mid) {
+    auto mouse = make_mouse();
+    mouse->mid = mid;
+    // Include two hidden levels with valid values and LED colors.
+    write_quad(mouse->flash, 0x1C, 7, 7, 0x12);
+    write_quad(mouse->flash, 0x20, 127, 127, 0);
+    write_quad(mouse->flash, 0x3C, 255, 128, 0);
+    write_quad(mouse->flash, 0x40, 0, 255, 255);
+    const auto first = mouse->flash;
+    const auto snapshot = probe(mouse);
+    const auto original = validated_dpi(snapshot).value();
+    assert(original.stages[1].x == 800);
+    DpiConfig full{5, valid_dpi_slots(snapshot)};
+    assert(full.stages.size() == 6);
+    assert((full.stages[4] == DpiValue{800, 800}));
 
-        DpiConfig full{5, valid_dpi_slots(initial)};
-        assert(full.stages.size() == 6);
-        assert((full.stages[4] == DpiValue{800, 800}));
-        full.stages[5] = {30000, 50};
-        auto expected = mouse->flash;
-        write_quad(expected, 0x20, 87, 0, 8);
-        write_pair(expected, 0x02, 6);
-        write_pair(expected, 0x04, 5);
-        const int opens = mouse->opens;
-        assert(driver.apply_dpi(initial, full) == DpiWriteResult::Success);
-        assert(mouse->opens == opens + 1);
-        assert((mouse->flash_writes == std::vector<uint16_t>{0x20, 0x02, 0x04}));
-        assert(mouse->flash == expected);
+    auto change = original;
+    change.stages[1] = {650, 650};
+    auto shrink = original;
+    shrink.stages.resize(2);
+    auto select = original;
+    select.active = 2;
 
-        const auto six = probe(mouse);
-        assert(editable_dpi(six) == full);
-        assert(six.complete());
-        mouse->flash_writes.clear();
-        assert(driver.apply_dpi(six, {0, {{400, 400}}}) == DpiWriteResult::Success);
-        assert((mouse->flash_writes == std::vector<uint16_t>{0x04, 0x02}));
-        write_pair(expected, 0x04, 0);
-        write_pair(expected, 0x02, 1);
-        assert(mouse->flash == expected);
-        assert(valid_dpi_slots(probe(mouse)) == full.stages);
-        assert(mouse->driver_status.empty());
+    // The receiver may switch profiles at any point, including after the last check.
+    auto second = first;
+    write_quad(second, 0x10, 31, 31, 0); // 1600 DPI
+    const auto other = second;
+    mouse->filter = [&](auto& inbox) {
+        const auto& packet = inbox.back();
+        if (packet[1] == kCmdReadFlash && packet[4] == 2 && packet[5] == 4) {
+            mouse->flash.swap(second);
+            mouse->profile ^= 1;
+        }
+    };
+    CompxDriver driver(mouse, {0, 10, 1});
+    const auto opens = mouse->opens;
+    mouse->recorded_commands.clear();
+    for (const auto& edit : {change, shrink, select, full}) {
+        assert(driver.apply_dpi(snapshot, edit) == DpiWriteResult::Unsupported);
+        assert(mouse->flash == first && second == other);
     }
+    mouse->profile = 1;
+    mouse->flash.swap(second);
+    assert(driver.apply_dpi(snapshot, change) == DpiWriteResult::Unsupported);
+    assert(mouse->opens == opens && mouse->recorded_commands.empty() && mouse->flash_writes.empty());
+    assert(mouse->flash == other && second == first);
+    assert(decode_paw3950_dpi(mouse->flash.data() + 0x10).x_dpi == 1600);
 }
 
 void test_dpi_rejections() {
@@ -505,7 +519,7 @@ void test_dpi_rejections() {
     for (auto bad : {DpiValue{0, 800}, DpiValue{800, 825}, DpiValue{30050, 800}}) {
         reject({0, {{1600, 1600}, bad}});
     }
-    auto expanded = editable_dpi(initial).value();
+    auto expanded = validated_dpi(initial).value();
     expanded.stages.push_back({4800, 4800});
     reject(expanded);
     assert(mouse->flash_writes.empty());
@@ -515,7 +529,7 @@ void test_dpi_rejections() {
         const auto snapshot = probe(device);
         change(*device);
         CompxDriver writer(device, {0, 10, 1});
-        assert(writer.apply_dpi(snapshot, {0, {{800, 800}}}) == DpiWriteResult::Changed);
+        assert(writer.apply_dpi(snapshot, {0, {{800, 800}}}) == DpiWriteResult::Unsupported);
         assert(device->flash_writes.empty());
     };
     stale([](auto& d) { d.mid = 14; });
@@ -530,53 +544,80 @@ void test_dpi_rejections() {
     auto unsafe = initial;
     unsafe.identity.exact_model_verified = false;
     unsafe.warnings = {"exact_model_unconfirmed"};
-    assert(!editable_dpi(unsafe));
+    assert(!validated_dpi(unsafe));
     unsafe = initial;
     unsafe.settings.raw_config_flash[0x0C] ^= 1;
-    assert(!editable_dpi(unsafe));
+    assert(!validated_dpi(unsafe));
     unsafe = initial;
     unsafe.settings.active_profile.reset();
-    assert(!editable_dpi(unsafe));
+    assert(!validated_dpi(unsafe));
     unsafe = initial;
     unsafe.warnings.push_back("driver_deactivation_unconfirmed");
-    assert(!editable_dpi(unsafe));
+    assert(!validated_dpi(unsafe));
     mouse->nodes[0].product_id = 0xF526;
-    assert(!editable_dpi(probe(mouse)));
+    assert(!validated_dpi(probe(mouse)));
     mouse->nodes[0].product_id = 0xF517;
     mouse->mid = 4;
-    assert(!editable_dpi(probe(mouse)));
+    assert(!validated_dpi(probe(mouse)));
 }
 
-void test_dpi_interrupted_write() {
-    enum Failure { lost_echo, wrong_echo, bad_readback, changed_profile, offline, changed_active, changed_setting };
-    for (const auto failure : {lost_echo, wrong_echo, bad_readback, changed_profile, offline,
-                               changed_active, changed_setting}) {
+void test_profile_consistency(uint8_t mid) {
+    enum Scenario { switched, transient, second_pass, missing, invalid, lost, partial, radio_change };
+    for (const auto scenario : {switched, transient, second_pass, missing, invalid, lost, partial, radio_change}) {
         auto mouse = make_mouse();
-        const auto initial = probe(mouse);
-        auto edits = editable_dpi(initial).value();
-        edits.stages[0] = {500, 500};
-        if (failure != changed_setting) edits.stages[1] = {900, 900};
-        if (failure == changed_active) edits = {0, {{400, 400}}};
+        mouse->mid = mid;
+        auto other = mouse->flash;
+        write_quad(other, 0x10, 31, 31, 0); // 1600 DPI
+        write_pair(other, 0xA9, 8);
+        size_t chunks = 0;
         mouse->filter = [&](auto& inbox) {
-            if (mouse->flash_writes.empty()) return;
-            auto& reply = inbox.back();
-            if (reply[1] == kCmdWriteFlash) {
-                if (failure == bad_readback) mouse->flash[reply[4]] ^= 1;
-                if (failure == changed_profile) ++mouse->profile;
-                if (failure == changed_setting) write_pair(mouse->flash, 0xA9, 8);
-                if (failure == wrong_echo) reply[15] ^= 1; // Correct field, different padding.
-                if (failure == lost_echo) inbox.clear();
-            } else if (failure == changed_active && reply[1] == kCmdReadFlash) {
-                // Simulate pressing the DPI button after the readback and before reducing the count.
-                write_pair(mouse->flash, 0x04, 3);
-            } else if (failure == offline && reply[1] == kCmdMouseOnline) {
-                reply[6] = 0;
+            auto& packet = inbox.back();
+            if (packet[1] == kCmdGetProfile) {
+                if (scenario == missing) {
+                    inbox.clear();
+                    return;
+                }
+                if (scenario == invalid) packet[6] = 4;
+                if (scenario == lost && chunks == 1) inbox.clear();
+                if (scenario == transient && chunks == 1) {
+                    // Switch for one chunk and back before the next profile query.
+                    mouse->flash.swap(other);
+                    mouse->profile = 1;
+                }
+                return;
+            }
+            if (packet[1] == kCmdGetLongRange && scenario == radio_change && chunks > 0) packet[6] = 0;
+            if (packet[1] != kCmdReadFlash) return;
+            ++chunks;
+            const bool verifying = chunks > (kCoreFlashBytes + 9) / 10;
+            if (scenario == partial && verifying && packet[4] == 0x50) {
+                inbox.clear();
+                return;
+            }
+            if ((scenario == switched && packet[4] == 0x50) ||
+                (scenario == second_pass && verifying && packet[4] == 0) ||
+                (scenario == transient && mouse->profile == 1)) {
+                mouse->flash.swap(other);
+                mouse->profile ^= 1;
             }
         };
-        CompxDriver driver(mouse, {0, 10, 3});
-        assert(driver.apply_dpi(initial, edits) == DpiWriteResult::Failed);
-        assert(mouse->flash_writes.size() == 1);
-        assert(mouse->flash_writes.front() == (failure == changed_active ? 0x04 : 0x0C));
+        const auto result = probe(mouse);
+        assert(!result.complete() && result.identity.exact_model_verified);
+        assert(result.link_state == LinkState::Online && result.battery.percent == 84);
+        assert(!result.settings.profile_verified && !result.settings.active_profile);
+        assert(!result.settings.long_range_mode && result.settings.raw_config_flash.empty());
+        assert(result.settings.dpi_stages.empty() && !result.settings.debounce_ms);
+        assert(!validated_dpi(result) && mouse->flash_writes.empty() && mouse->driver_status.empty());
+        assert(result.status_detail == (scenario == missing || scenario == invalid
+                                            ? "profile_unavailable" : "profile_unstable"));
+        const auto json = snapshots_to_diagnostic_json({result});
+        assert(json.find("\"backup_complete\": false") != std::string::npos);
+        assert(json.find("\"raw_config_flash_hex\": \"\"") != std::string::npos);
+
+        mouse->filter = {};
+        const auto retry = probe(mouse);
+        assert(retry.complete() && retry.settings.active_profile == mouse->profile);
+        assert(retry.settings.raw_config_flash == mouse->flash);
     }
 }
 
@@ -657,7 +698,7 @@ void test_mid14_receiver_scope() {
         assert(snapshot.identity.model_name == "ZAOPIN (MID 14)");
         assert(!snapshot.identity.exact_model_verified && !snapshot.complete());
         assert(snapshot.warnings == std::vector<std::string>{"exact_model_unconfirmed"});
-        assert(!editable_dpi(snapshot));
+        assert(!validated_dpi(snapshot));
         const auto json = snapshots_to_diagnostic_json({snapshot});
         assert(json.find("\"backup_complete\": false") != std::string::npos);
         assert(json.find("\"exact_model_verified\": false") != std::string::npos);
@@ -672,8 +713,20 @@ void test_mid14_receiver_scope() {
     mouse->flash[0x0C] ^= 1;
     const auto corrupt = probe(mouse);
     assert(corrupt.identity.exact_model_verified && !corrupt.complete());
-    assert(!editable_dpi(corrupt));
+    assert(!validated_dpi(corrupt));
     assert(corrupt.warnings == std::vector<std::string>{"some_flash_field_checksums_failed_verify_before_writes"});
+}
+
+void test_no_profile_support() {
+    auto mouse = make_mouse();
+    mouse->filter = [](auto& inbox) {
+        if (inbox.back()[1] == kCmdGetProfile) inbox.back()[5] = 0;
+    };
+    const auto result = probe(mouse);
+    assert(result.status_detail == "profiles_unsupported" && !result.complete());
+    assert(!result.settings.active_profile && !result.settings.profile_verified);
+    assert(result.settings.raw_config_flash == mouse->flash);
+    assert(result.settings.dpi_stages.at(1).x_dpi == 800);
 }
 
 void test_unavailable_fields() {
@@ -736,6 +789,15 @@ void test_transport_errors_and_cancellation() {
     const auto cancelled = probe(mouse, {0, 100, 3, stop.get_token()});
     assert(cancelled.status_detail == "probe_cancelled");
     assert(mouse->reads == 2 && mouse->recorded_commands.size() == 3);
+
+    mouse = make_mouse();
+    std::stop_source during_flash;
+    mouse->filter = [&](auto& inbox) {
+        if (inbox.back()[1] == kCmdReadFlash && inbox.back()[4] == 0x50) during_flash.request_stop();
+    };
+    const auto interrupted = probe(mouse, {0, 10, 1, during_flash.get_token()});
+    assert(interrupted.status_detail == "probe_cancelled" && !interrupted.complete());
+    assert(interrupted.settings.raw_config_flash.empty() && mouse->driver_status.empty());
 }
 
 void test_temporary_driver_status() {
@@ -750,8 +812,8 @@ void test_temporary_driver_status() {
     assert(partial.battery.percent == 84 && !partial.complete());
     assert(mid14->driver_status.empty());
 
-    enum Scenario { success, lost_on, lost_off, no_flash, cancel };
-    for (const auto scenario : {success, lost_on, lost_off, no_flash, cancel}) {
+    enum Scenario { success, lost_on, lost_off, no_flash, cancel, profile_change };
+    for (const auto scenario : {success, lost_on, lost_off, no_flash, cancel, profile_change}) {
         auto mouse = make_mouse();
         std::stop_source stop;
         mouse->filter = [&](auto& inbox) {
@@ -759,6 +821,8 @@ void test_temporary_driver_status() {
             if (packet[1] == kCmdReadFlash) {
                 if (mouse->driver_status.empty() || scenario == no_flash) {
                     inbox.clear();
+                } else if (scenario == profile_change && packet[4] == 0x50) {
+                    ++mouse->profile;
                 } else if (scenario == cancel) {
                     stop.request_stop();
                 }
@@ -778,6 +842,9 @@ void test_temporary_driver_status() {
         if (scenario == lost_on) {
             assert(result.settings.raw_config_flash.empty());
             assert(result.warnings.at(0) == "driver_activation_unconfirmed");
+        }
+        if (scenario == profile_change) {
+            assert(result.status_detail == "profile_unstable" && result.settings.raw_config_flash.empty());
         }
         if (scenario == cancel) assert(result.status_detail == "probe_cancelled");
     }
@@ -810,12 +877,15 @@ int main() {
     test_paw3950_dpi_and_polling();
     test_full_mock_readonly_probe_and_json(5);
     test_full_mock_readonly_probe_and_json(14);
-    test_dpi_changes();
+    for (uint8_t mid : {5, 14}) {
+        test_dpi_writes_blocked(mid);
+        test_profile_consistency(mid);
+    }
     test_dpi_rejections();
-    test_dpi_interrupted_write();
     test_flash_reply_matching();
     test_identity_and_connection();
     test_mid14_receiver_scope();
+    test_no_profile_support();
     test_unavailable_fields();
     test_transport_errors_and_cancellation();
     test_temporary_driver_status();

@@ -29,11 +29,11 @@ struct DpiConfig {
     bool operator==(const DpiConfig&) const = default;
 };
 
-enum class DpiWriteResult { Success, Invalid, Changed, Failed };
+enum class DpiWriteResult { Invalid, Unsupported };
 
 // Valid slots also include any consecutive, previously configured hidden levels.
 std::vector<DpiValue> valid_dpi_slots(const DeviceSnapshot& snapshot);
-std::optional<DpiConfig> editable_dpi(const DeviceSnapshot& snapshot);
+std::optional<DpiConfig> validated_dpi(const DeviceSnapshot& snapshot);
 
 class CompxDriver final : public DeviceDriver {
 public:
@@ -47,7 +47,7 @@ public:
     DpiWriteResult apply_dpi(const DeviceSnapshot& expected, const DpiConfig& requested) const;
 
 private:
-    DeviceSnapshot probe_node_readonly(const HidDeviceNode& node, HidSession* session = nullptr) const;
+    DeviceSnapshot probe_node_readonly(const HidDeviceNode& node) const;
 
     std::shared_ptr<HidTransport> transport_;
     DriverOptions options_;

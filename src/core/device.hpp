@@ -91,6 +91,7 @@ struct MouseSettingsSnapshot {
     std::optional<int> peak_timeout_sec;
     std::optional<bool> long_range_mode;
     std::optional<int> active_profile;
+    bool profile_verified = false;
 
     LedSettings led;
     std::vector<ButtonBinding> buttons;
@@ -130,6 +131,7 @@ struct DeviceSnapshot {
 
     bool complete() const {
         return link_state == LinkState::Online && identity.exact_model_verified &&
+               settings.profile_verified && settings.active_profile.has_value() &&
                settings.raw_config_flash.size() == MouseSettingsSnapshot::core_flash_bytes &&
                settings.valid_field_checksums > 0 && settings.invalid_field_checksums == 0 &&
                warnings.empty();

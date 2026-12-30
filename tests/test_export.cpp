@@ -11,6 +11,10 @@ int main() {
     auto& settings = device.settings;
     settings.raw_config_flash.resize(MouseSettingsSnapshot::core_flash_bytes, 0x55);
     settings.valid_field_checksums = 1;
+    assert(!has_complete_backup({device}));
+    settings.active_profile = 0;
+    assert(!has_complete_backup({device}));
+    settings.profile_verified = true;
     assert(has_complete_backup({device}));
     assert(snapshots_to_diagnostic_json({device}).find("\"backup_complete\": true") != std::string::npos);
 

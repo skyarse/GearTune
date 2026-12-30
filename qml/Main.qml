@@ -594,7 +594,7 @@ Controls.ApplicationWindow {
                         font.pixelSize: root.fs * 1.4
                         font.bold: true
                         text: {
-                            if (root.controller.busy) return root.t(root.controller.applyingDpi ? "dpi.saving" : "status.scanning")
+                            if (root.controller.busy) return root.t("status.scanning")
                             if (root.controller.permissionDenied) return root.t("banner.permission_title")
                             if (root.controller.linkStateCode === "protocol_mismatch") return root.t("status.protocol_mismatch")
                             if (root.controller.linkStateCode === "error") return root.t("status.error")

@@ -11,8 +11,8 @@
     <name>skyarse</name>
   </developer>
   <description>
-    <p>GearTune reads ZAOPIN mouse settings and saves diagnostic reports on Linux. With a supported 8K receiver, you can change the number of DPI levels, adjust sensitivity and choose the active level. GearTune asks for confirmation before writing to the mouse.</p>
-    <p xml:lang="ru">GearTune показывает настройки мышей ZAOPIN и сохраняет отчёты диагностики в Linux. С поддерживаемым приёмником 8K можно менять количество уровней DPI, настраивать чувствительность и выбирать активный уровень. Перед записью в мышь GearTune запрашивает подтверждение.</p>
+    <p>GearTune shows ZAOPIN mouse settings, including DPI levels and button assignments. It checks the active profile before saving a settings backup. DPI editing is temporarily disabled.</p>
+    <p xml:lang="ru">GearTune показывает настройки мышей ZAOPIN, включая уровни DPI и назначения кнопок. При чтении настроек для резервной копии приложение проверяет активный профиль. Изменение DPI временно отключено.</p>
   </description>
   <launchable type="desktop-id">io.github.skyarse.GearTune.desktop</launchable>
   <url type="homepage">https://github.com/skyarse/GearTune</url>

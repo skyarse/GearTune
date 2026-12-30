@@ -11,17 +11,13 @@ Native Linux configurator for wireless gaming mice and peripherals built with C+
 - **Permanent radio safety guards:** firmware flashing (`0x0D`), receiver pairing (`0x05`/`0x06`), factory reset (`0x09`), USB identity changes (`0x0B`/`0x0C`), and test modes (`0x11`) are blocked at the protocol layer.
 - **Extensible driver architecture:** device protocols live behind a modular `DeviceDriver` interface so additional mice and headsets can be added without rewriting the UI.
 
-## Edit DPI levels
+## Profiles and DPI
 
-Connect one ZAOPIN 8K receiver (`3554:f517`, device type 5, CID 7, MID 5 or 14). GearTune enables editing only when it can read the current profile and verify the settings. Refresh, diagnostic export and both CLI probes remain read-only.
+DPI levels are read-only, including on the ZAOPIN Z2 Max 8K. The CompX flash write command targets whichever profile is active when the mouse receives it. A profile switch can redirect a change to the DPI value, level count or active level even after the last profile check. GearTune blocks this command.
 
-1. Open **Performance & DPI** and select **Edit**.
-2. Choose 1–6 levels, enter 50–30,000 DPI in steps of 50 and select the active level. Only levels with valid stored values and colors are available. Reducing the count hides the last levels and preserves their stored settings.
-3. Select **Review changes** and check the marked level. Select **Save to mouse** to confirm. Keep the receiver connected and avoid using the DPI button during the write.
+Keep the same profile active during a scan. GearTune checks the profile between chunks and compares two reads of the settings block. If the profile cannot be verified or the reads disagree, the report has `backup_complete: false`. Select **Refresh** to retry. An incomplete report can be saved to a new file without replacing an existing backup.
 
-Before writing, GearTune saves the previous levels as JSON in `dpi-history` under the application data directory. In Flatpak this is normally `~/.var/app/io.github.skyarse.GearTune/data/skyarse/GearTune/dpi-history/`. Use the saved values to re-enter the previous settings if needed. Level numbers start at 1.
-
-GearTune checks the profile again and reads back each change. An interruption can leave some changes applied. Refresh to check the current values before trying again. DPI writes have been tested with a simulated receiver. Physical device verification is still pending.
+Earlier development builds saved the original profile's levels under `dpi-history` in the application data directory. In Flatpak this is normally `~/.var/app/io.github.skyarse.GearTune/data/skyarse/GearTune/dpi-history/`. Check the recorded profile before using these values. They cannot restore a different profile affected by a switch.
 
 ## One-Time USB Access Rule on Fedora
 

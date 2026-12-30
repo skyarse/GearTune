@@ -53,6 +53,10 @@ bool is_known_zaopin_pid(uint16_t product_id) {
 
 bool is_command_forbidden(uint8_t cmd) {
     switch (cmd) {
+    // NOTE: 0x07 always targets the live profile. Keep it blocked until the
+    // device can guarantee a write to the requested profile.
+    case kCmdWriteFlash:
+    case kCmdSetProfile:
     case kCmdForbiddenPairing:
     case kCmdForbiddenPairingStatus:
     case kCmdForbiddenFactoryReset:

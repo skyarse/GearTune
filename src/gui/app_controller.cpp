@@ -6,6 +6,7 @@
 
 #include <QClipboard>
 #include <QColor>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QMetaObject>
@@ -376,23 +377,27 @@ bool AppController::exportDiagnosticJson(const QString& fileUrlOrPath, bool allo
     const QUrl url(fileUrlOrPath);
     const QString path = url.isLocalFile() ? url.toLocalFile() : fileUrlOrPath;
     const QFileInfo target(path);
-    if (path.isEmpty() || (!url.isLocalFile() && !url.scheme().isEmpty()) ||
+    if (path.isEmpty() || path.contains(QChar::Null) || (!url.isLocalFile() && !url.scheme().isEmpty()) ||
         target.isSymbolicLink() || (target.exists() && !target.isFile())) {
         setStatusMessage(QStringLiteral("status.export_failed"), true);
         return false;
     }
-    // The file portal can pre-create an empty destination for a new report.
-    if (!complete && target.size() > 0) {
-        setStatusMessage(QStringLiteral("status.report_exists"), true);
-        return false;
-    }
-
     const std::string json = snapshots_to_diagnostic_json(snapshots_);
-    const auto size = static_cast<qint64>(json.size());
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(json.data(), size) != size || !file.commit()) {
-        setStatusMessage(QStringLiteral("status.export_failed"), true);
-        return false;
+    if (!complete) {
+        const auto mode = target.exists() ? ReportMode::FillEmpty : ReportMode::Create;
+        const auto result = save_report(QFile::encodeName(path).toStdString(), json, mode);
+        if (result != ReportResult::Saved) {
+            setStatusMessage(result == ReportResult::Occupied ? QStringLiteral("status.report_exists")
+                                                               : QStringLiteral("status.export_failed"), true);
+            return false;
+        }
+    } else {
+        const auto size = static_cast<qint64>(json.size());
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(json.data(), size) != size || !file.commit()) {
+            setStatusMessage(QStringLiteral("status.export_failed"), true);
+            return false;
+        }
     }
     setStatusMessage(complete ? QStringLiteral("status.exported") : QStringLiteral("status.report_saved"));
     return true;

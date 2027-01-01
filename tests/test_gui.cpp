@@ -1,6 +1,8 @@
 #include "gui/app_controller.hpp"
 
 #include <QFile>
+#include <QSaveFile>
+#include <sys/file.h>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -71,7 +73,25 @@ int main(int argc, char** argv) {
     const auto englishError = controller.statusMessage();
     controller.setLanguagePreference("ru");
     assert(!controller.statusMessage().isEmpty() && controller.statusMessage() != englishError);
+    const auto fresh = dir.filePath("new-report.json");
+    assert(controller.exportDiagnosticJson(fresh, true));
+    assert(!controller.exportDiagnosticJson(fresh, true));
+
+    // Another writer owns the empty portal file and commits a full report.
     QFile file(path);
+    assert(file.open(QIODevice::WriteOnly));
+    assert(::flock(file.handle(), LOCK_EX | LOCK_NB) == 0);
+    assert(!controller.exportDiagnosticJson(path, true));
+    QSaveFile full(path);
+    assert(full.open(QIODevice::WriteOnly));
+    assert(full.write("full") == 4 && full.commit());
+    file.close();
+    assert(!controller.exportDiagnosticJson(path, true));
+    assert(file.open(QIODevice::ReadOnly));
+    assert(file.readAll() == "full");
+    file.close();
+    assert(file.remove());
+
     assert(file.open(QIODevice::WriteOnly));
     file.close();
     assert(controller.exportDiagnosticJson(QUrl::fromLocalFile(path).toString(), true));

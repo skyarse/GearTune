@@ -4,54 +4,12 @@
 #include "core/json_export.hpp"
 #include "drivers/compx/compx_driver.hpp"
 
-#include <cerrno>
-#include <cstdio>
-#include <cstdlib>
-#include <fcntl.h>
 #include <iostream>
 #include <string>
 #include <string_view>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace geartune {
 namespace {
-
-bool save_report(const std::string& path, std::string_view json, bool complete) {
-    struct stat target{};
-    if (::lstat(path.c_str(), &target) == 0) {
-        if (!S_ISREG(target.st_mode)) {
-            std::cerr << "Expected a regular file: " << path << "\n";
-            return false;
-        }
-        if (!complete) {
-            std::cerr << "Incomplete report. Choose a new filename to preserve " << path << "\n";
-            return false;
-        }
-    } else if (errno != ENOENT) {
-        return false;
-    }
-
-    std::string temp = path + ".XXXXXX";
-    const int fd = ::mkstemp(temp.data());
-    if (fd < 0) return false;
-
-    while (!json.empty()) {
-        const auto written = ::write(fd, json.data(), json.size());
-        if (written < 0 && errno == EINTR) continue;
-        if (written <= 0) break;
-        json.remove_prefix(static_cast<std::size_t>(written));
-    }
-    const bool saved = json.empty() && ::fsync(fd) == 0;
-    const bool closed = ::close(fd) == 0;
-    // Keep an incomplete report from replacing a file created after lstat().
-    if (saved && closed && ::renameat2(AT_FDCWD, temp.c_str(), AT_FDCWD, path.c_str(),
-                                      complete ? 0 : RENAME_NOREPLACE) == 0) {
-        return true;
-    }
-    ::unlink(temp.c_str());
-    return false;
-}
 
 void print_devices(const std::vector<DeviceSnapshot>& snapshots) {
     std::cout << "=== GearTune Read-Only Probe (zero flash writes) ===\n";
@@ -158,8 +116,12 @@ int run_probe(int argc, char** argv, bool embedded) {
     const auto json = snapshots_to_diagnostic_json(snapshots);
     const bool complete = has_complete_backup(snapshots);
     if (!out_file.empty()) {
-        if (!save_report(out_file, json, complete)) {
-            std::cerr << "Cannot save diagnostic JSON to " << out_file << "\n";
+        auto result = save_report(out_file, json, complete ? ReportMode::Replace : ReportMode::Create);
+        if (result != ReportResult::Saved) {
+            if (result == ReportResult::Occupied)
+                std::cerr << "Incomplete report. Choose a new filename to preserve " << out_file << "\n";
+            else
+                std::cerr << "Cannot save diagnostic JSON to " << out_file << "\n";
             return 1;
         }
         if (!complete) std::cerr << "Saved an incomplete diagnostic report to " << out_file << "\n";

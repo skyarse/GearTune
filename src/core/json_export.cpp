@@ -1,5 +1,12 @@
 #include "core/json_export.hpp"
 
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <iomanip>
 #include <sstream>
 
@@ -219,6 +226,60 @@ std::string snapshots_to_diagnostic_json(const std::vector<DeviceSnapshot>& snap
     out << "  ]\n";
     out << "}\n";
     return out.str();
+}
+
+static bool write_json(int fd, std::string_view json) {
+    while (!json.empty()) {
+        const auto written = ::write(fd, json.data(), json.size());
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) return false;
+        json.remove_prefix(static_cast<std::size_t>(written));
+    }
+    return ::fsync(fd) == 0;
+}
+
+ReportResult save_report(const std::string& path, std::string_view json, ReportMode mode) {
+    if (mode == ReportMode::FillEmpty) {
+        // A portal may create the destination first. Write only to that open inode,
+        // never rename a partial report over a concurrent replacement.
+        const int fd = ::open(path.c_str(), O_WRONLY | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) return ReportResult::Failed;
+        struct stat target{}, current{};
+        auto result = ReportResult::Occupied;
+        if (::flock(fd, LOCK_EX | LOCK_NB) == 0 && ::fstat(fd, &target) == 0 &&
+            S_ISREG(target.st_mode) && target.st_size == 0 && target.st_nlink == 1) {
+            if (!write_json(fd, json)) {
+                result = ReportResult::Failed;
+            } else if (::lstat(path.c_str(), &current) == 0 && current.st_dev == target.st_dev &&
+                       current.st_ino == target.st_ino) {
+                result = ReportResult::Saved;
+            }
+        }
+        return ::close(fd) == 0 ? result : ReportResult::Failed;
+    }
+
+    struct stat target{};
+    if (::lstat(path.c_str(), &target) == 0) {
+        if (!S_ISREG(target.st_mode)) return ReportResult::Failed;
+        if (mode == ReportMode::Create) return ReportResult::Occupied;
+    } else if (errno != ENOENT) {
+        return ReportResult::Failed;
+    }
+
+    std::string temp = path + ".XXXXXX";
+    const int fd = ::mkstemp(temp.data());
+    if (fd < 0) return ReportResult::Failed;
+    const bool saved = write_json(fd, json);
+    const bool closed = ::close(fd) == 0;
+    auto result = ReportResult::Failed;
+    if (saved && closed) {
+        const auto flags = mode == ReportMode::Replace ? 0 : RENAME_NOREPLACE;
+        if (::renameat2(AT_FDCWD, temp.c_str(), AT_FDCWD, path.c_str(), flags) == 0)
+            return ReportResult::Saved;
+        if (errno == EEXIST) result = ReportResult::Occupied;
+    }
+    ::unlink(temp.c_str());
+    return result;
 }
 
 } // namespace geartune

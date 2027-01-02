@@ -5,14 +5,15 @@ on:
     branches: [main]
     types: [opened, synchronize, reopened]
 
-permissions:
-  contents: write
-  pull-requests: write
-  checks: read
-  statuses: read
+permissions: {}
 
 jobs:
   auto-merge:
-    uses: skyarse/ci-workflows/.github/workflows/dependabot-auto-merge.yml@86c961aa96e76f0436680523042809db98ce19da # v1.0.1
+    permissions: # Merge verified updates and check required statuses.
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
+    uses: skyarse/ci-workflows/.github/workflows/dependabot-auto-merge.yml@aa6c287b71c4028ab914db003fd4b7e478ad7e3b
     with:
       required-checks: 'linux,security / scan'

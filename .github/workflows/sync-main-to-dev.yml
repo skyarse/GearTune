@@ -5,10 +5,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   sync:
-    uses: skyarse/ci-workflows/.github/workflows/sync-main-to-dev.yml@86c961aa96e76f0436680523042809db98ce19da # v1.0.1
+    permissions: # Sync dev or open a pull request on conflicts.
+      contents: write
+      pull-requests: write
+    uses: skyarse/ci-workflows/.github/workflows/sync-main-to-dev.yml@aa6c287b71c4028ab914db003fd4b7e478ad7e3b
